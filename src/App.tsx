@@ -337,15 +337,25 @@ export default function App() {
           </button>
         </nav>
 
-        <button
-          type="button"
-          onClick={() => handleDownloadZip(selectedPhase)}
-          disabled={downloading}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#1a1205] bg-[#e8a020] hover:bg-[#f0ad38] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download className="h-3.5 w-3.5 shrink-0" />
-          <span>{downloading ? 'Preparing ZIP...' : `Download ${phaseLabel} ZIP`}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <a
+            href="/AR-DRONE-WARS-GITHUB-READY.zip"
+            download="AR-DRONE-WARS-GITHUB-READY.zip"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#f3f6fa] bg-[#18202a] hover:bg-[#222d3b] border border-[#2d3b4d] rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-[#e8a020]" />
+            <span>GitHub Ready ZIP</span>
+          </a>
+          <button
+            type="button"
+            onClick={() => handleDownloadZip(selectedPhase)}
+            disabled={downloading}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#1a1205] bg-[#e8a020] hover:bg-[#f0ad38] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span>{downloading ? 'Preparing ZIP...' : `Download ${phaseLabel} ZIP`}</span>
+          </button>
+        </div>
       </header>
 
       {/* Phase Switcher & Environment Notice Strip */}
@@ -401,7 +411,10 @@ export default function App() {
           <p className="text-sm text-[#9aa6b5] max-w-4xl leading-relaxed">
             All phases (1 through 5) are complete and available as standalone Android Studio
             projects (zero XML layouts, zero Java, zero WebView/NDK, offline). Select a milestone
-            above and click Download ZIP to build and test on your phone.
+            above to download its Android ZIP, or grab GitHub Ready ZIP to get the full
+            <code className="mx-1 font-mono text-xs text-[#e6ebf1]">android/</code> project plus
+            <code className="mx-1 font-mono text-xs text-[#e6ebf1]">.github/workflows/build-apk.yml</code>
+            ready for automated debug APK builds.
           </p>
           {downloadError && (
             <p className="text-xs text-[#f87171]">Export failed: {downloadError}</p>
