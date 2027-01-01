@@ -1,33 +1,35 @@
-# AR Drone Wars — Phase 2 (Native Android)
+# AR Drone Wars — Phase 3 (Native Android)
 
-This is the standalone **Phase 2** native Android project for **AR Drone Wars**, adding world-locked drones, sectors, wave spawning, enemy fire, particle explosions, and ray-hit shooting on top of Phase 1.
+This is the standalone **Phase 3** native Android project for **AR Drone Wars**, adding the 3D right hand and PBR Desert Eagle with red dot sight, recoil/slide blowback/muzzle flash/shell casings, synchronized 2.5× scope zoom with machined metal ring, vibration feedback, and 100% procedural offline audio (`AudioTrack`) on top of Phases 1 and 2.
 
-## What is included in Phase 2
-- **All of Phase 1**: Kotlin + Jetpack Compose, single module (`:app`), single activity (`MainActivity.kt`), CameraX full-screen back camera preview, exact Camera2/CameraX FOV matching, `Sensor.TYPE_GAME_ROTATION_VECTOR` quaternion aiming with display rotation remap, strict gyroscope check, camera permission/Retry/App Settings UI, offline (`minSdk 24`), zero XML layouts, zero Java, zero WebView/NDK.
-- **Sectors & spawning**: Six 60° sectors around 360° with 3–4 drones per sector each wave across 3 non-overlapping depth tiers (`4.5 m`, `8 m`, `13 m`). Only the facing sector plus one on each side (`180°`) render; hidden drones keep their world position and HP and never respawn.
-- **Idle motion & arrows**: Slow side-to-side sway (`0.25 m`, `10 s` cycle), gentle vertical hover (`0.10 m`, `7 s` cycle), and directional arrows pointing toward drones you have not seen yet.
-- **Drone types**:
-  - **Normal**: HP `20–30`, damage `10–15`, score `100`, 4 rotors.
-  - **Guard**: HP `30–45`, damage `20–25`, score `200`, 4 rotors + dual chin rails.
-  - **Hexa**: HP `25–35`, damage `12–18`, score `150`, 6 rotors + dual chin rails.
-  - **Boss**: HP `50`, damage `35`, score `500`, larger hull with top cone + equatorial ring + 2 rotating outer rings (every 3rd wave).
-- **Drone visuals (OpenGL ES 3.0)**: Spinning rotors, blinking red/green nav lights, billboarded world-space HP bars, warp-in animation, hit flinch + flash, smoke below half HP, and pooled GPU particle explosions (1,200 slots).
-- **Enemy fire**: Every `2 s`, one visible drone takes its turn to fire. Its eye glows and pulls charge sparks for `0.7 s` before launching a glowing projectile with trail (~`1.7 s` flight).
-- **Shooting & HUD**: Player HP `500` (no regen, Game Over + Restart at `0`), magazine `25`, spare `200` (`+50` per wave, `+5` per kill), reload `0.8 s` (auto-reload when empty), `10–15` damage per bullet, ray hit test, crosshair hit marker, projected floating damage numbers, red damage vignette, tap = single shot / hold = automatic (`0.32 s` interval).
+## What is included in Phase 3
+- **All of Phases 1 & 2**: Kotlin + Jetpack Compose, single module (`:app`), single activity (`MainActivity.kt`), CameraX full-screen back camera preview, exact Camera2/CameraX FOV matching, `Sensor.TYPE_GAME_ROTATION_VECTOR` quaternion aiming with display rotation remap, strict gyroscope check, camera permission/Retry/App Settings UI, 6 sectors (3–4 drones each), 3 depth tiers (`4.5 m`, `8 m`, `13 m`), Normal/Guard/Hexa/Boss drones, warp-in/smoke/particle explosions, turn-based 2 s enemy fire with 0.7 s telegraph, ray-hit shooting, hit marker, floating damage numbers, offline (`minSdk 24`), zero XML layouts, zero Java, zero WebView/NDK, zero `INTERNET` permission.
+- **3D Right Hand & PBR Desert Eagle (`WeaponRenderer.kt` + `ProceduralTextures.kt`)**:
+  - Extruded slide, lower frame, knurled grip, 5 slide serrations, dark recessed barrel bore, trigger guard, trigger, red dot mount, outer shroud, translucent cyan lens, glowing red dot, wrapped right hand + fingers + thumb + forearm + olive tactical sleeve.
+  - Procedural 128×128 grime/noise, brushed steel roughness, height-derived metal normal map, diamond knurled grip normal map, skin/cloth noise, 64×64 desert sky reflection strip (IBL), and radial muzzle flash starburst texture.
+  - GGX-inspired PBR shader with tangent-less `dFdx`/`dFdy` normal perturbation and live orange muzzle flash point light.
+  - Recoil kicks only the gun (never the world), blows back the slide, flashes the muzzle light/sprite, and ejects tumbling brass shell casings. Reloading drops and tilts the gun.
+- **Synchronized 2.5× Scope (`CameraPreviewLayer.kt` + `DroneWorldRenderer.kt` + `GameScreen.kt`)**:
+  - CameraX `PreviewView` scales via `graphicsLayer` in lockstep with the exact OpenGL `tan/tan` FOV ratio so real background objects and 3D drones zoom together with zero lens-switch lag.
+  - Machined concentric metal scope ring with radial knurling ticks, subtle cyan glass interior, precision crosshair lines, glowing red dot, and recoil shake. Camera imagery stays fully visible outside the ring (no black sides).
+  - Multi-touch **SCOPE** button: tap (`< 250 ms`) toggles scope on/off, hold (`>= 250 ms`) scopes only while held. Fires cleanly with **FIRE** while scoped (zero spread when scoped).
+- **Procedural Audio & Haptics (`SoundEngine.kt` + `Haptics.kt`)**:
+  - Synthesized entirely in code using `AudioTrack` (`22050 Hz` PCM 16-bit): gunshot (3-voice pool), 3-stage reload (mag out `0 ms`, mag in `350 ms`, rack `600 ms`), empty click, scope in/out, hit chime, drone fire, explosion (2-voice pool), game over, seamless ambient desert wind loop, and 4 looping stereo spatial drone buzz tracks (`Normal` `180 Hz`, `Guard` `240 Hz`, `Hexa` `130 Hz`, `Boss` `90 Hz`).
+  - Compact **Sound on / Sound off** toggle in the bottom-left HUD bar.
+  - API 24–35 safe vibration on gunshots (`35 ms`) and player damage (`90 ms`).
 
 ## Deferred to later phases
-- **Phase 3**: 3D right hand + PBR Desert Eagle with red dot sight, recoil, slide blowback, shell casings, muzzle flash, 2.5× synchronized scope zoom, vibration, and synthesized audio (`AudioTrack`/`SoundPool`).
-- **Phase 4**: Desert home screen with animated preview, Pause screen, and saved Settings.
+- **Phase 4**: Animated desert home screen with drone and gun preview, Pause menu, and saved Settings (volume, sound, button scale `0.7–1.6`, FOV trim).
 - **Phase 5**: Performance & 60 fps optimization.
 
-## How to build & test Phase 2
+## How to build & test Phase 3
 1. Open the extracted folder in **Android Studio** (Koala / Ladybug or newer with JDK 17).
 2. Let Gradle sync download AndroidX Compose and CameraX dependencies (the compiled APK runs 100% offline).
 3. Run on a real Android 7.0+ phone with a hardware gyroscope and OpenGL ES 3.0.
 
-## Phase 2 test checklist on your phone
-1. **360° sector visibility**: Press **Recenter**, turn slowly around 360°, and confirm unseen-drone arrows guide you to remaining sectors while visible drones stay anchored in world space and hidden drones retain HP.
-2. **Warp-in & types**: Verify Normal, Guard, Hexa (6 rotors), and Boss (Wave 3, rotating rings) look distinct with spinning rotors, blinking lights, and world-space HP bars.
-3. **Enemy telegraph & shots**: Wait in front of visible drones—confirm only one fires every ~2 s, its eye glows/charges ~0.7 s beforehand, and the projectile takes ~1.7 s to reach you.
-4. **Tap vs hold FIRE**: Confirm tapping fires one shot, holding fires automatically (~0.32 s interval), ray hits pop yellow damage numbers + red hit marker, smoke starts below half HP, and kills explode into particles and grant `+5` spare ammo.
-5. **Reload & wave bonus**: Empty the 25-round mag to confirm auto-reload (`0.8 s`), clear Wave 1 to confirm `+50` spare ammo on Wave 2, and confirm HP `0` triggers **Drone Swarm Won** + working **Restart**.
+## Phase 3 test checklist on your phone
+1. **Desert Eagle PBR & animations**: Confirm the right hand and Desert Eagle render cleanly in front of drones with metallic reflections, slide blowback, muzzle flash light/sprite, tumbling brass shell casings, reload drop/tilt, and zero world shake on recoil.
+2. **Synchronized 2.5× scope**: Confirm real camera objects and 3D drones zoom together smoothly with zero drift, the outer camera stays visible outside the machined metal ring (no black sides), and tapping **SCOPE** (`< 250 ms`) toggles while holding (`>= 250 ms`) is momentary.
+3. **Multi-touch fire while scoped**: Hold **SCOPE** with one thumb and tap/hold **FIRE** with the other to confirm simultaneous scoped shooting with recoil shake and zero spread.
+4. **Synthesized audio & spatial buzz**: Wear headphones or listen on speaker to verify gunshot, 3-stage reload, scope in/out, hit chime, drone fire, explosion, ambient wind, game over, and left/right stereo buzz tracking nearest visible drones per type.
+5. **Vibration & Sound toggle**: Verify short vibration pulses on shooting and stronger pulses on taking damage, and confirm **Sound off** silences all tracks and loops cleanly.

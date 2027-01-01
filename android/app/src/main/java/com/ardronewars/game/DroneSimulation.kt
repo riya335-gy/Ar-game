@@ -72,6 +72,7 @@ private data class SpawnSpec(
  */
 class DroneSimulation(
     private val particleSink: GameParticleSink,
+    private val audioSink: GameAudioSink,
 ) {
     private val rng = Random(System.nanoTime())
 
@@ -82,6 +83,7 @@ class DroneSimulation(
     private val spawnQueue = ArrayDeque<SpawnSpec>()
     private val activePopups = ArrayList<DamagePopup>(16)
     private val popupWorldPos = HashMap<Long, Vec3>(16)
+    private val spatialBuzzMap = HashMap<DroneKind, Pair<Float, Float>>(4)
 
     private var phase = GamePhase.PLAYING
     private var hp = MAX_PLAYER_HP
@@ -104,6 +106,8 @@ class DroneSimulation(
     private var hurtFlash = 0f
     private var bannerMsg = ""
     private var bannerTimerSec = 0f
+    private var currentZoomRatio = 1f
+    private var currentRecoil = 0f
 
     private var nextDroneId = 1L
     private var nextPopupId = 1L
@@ -114,6 +118,11 @@ class DroneSimulation(
     @Volatile private var pendingSingleShot = false
     @Volatile private var pendingReload = false
     @Volatile private var pendingRestart = true // Starts Wave 1 cleanly on first valid frame.
+    @Volatile private var scoped = false
+
+    // Optional GL-thread weapon hooks set by DroneWorldRenderer.
+    @Volatile var onShotVisual: (() -> Unit)? = null
+    @Volatile var onResetVisual: (() -> Unit)? = null
 
     // Published immutable snapshot polled by Compose HUD.
     @Volatile var hudState: GameHudState = GameHudState()
@@ -129,12 +138,28 @@ class DroneSimulation(
         fireHeld = held
     }
 
+    fun setScoped(isScoped: Boolean) {
+        if (scoped != isScoped) {
+            scoped = isScoped
+            audioSink.onScopeChanged(isScoped)
+        }
+    }
+
+    fun isScoped(): Boolean = scoped && phase == GamePhase.PLAYING
+
+    fun isReloading(): Boolean = reloadingSec > 0f
+
     fun requestReload() {
         pendingReload = true
     }
 
     fun requestRestart() {
         pendingRestart = true
+    }
+
+    fun updateCameraZoomTelemetry(zoomRatio: Float, recoilAmount: Float) {
+        currentZoomRatio = zoomRatio
+        currentRecoil = recoilAmount
     }
 
     private fun resetGame() {
@@ -144,6 +169,7 @@ class DroneSimulation(
         activePopups.clear()
         popupWorldPos.clear()
         particleSink.clear()
+        onResetVisual?.invoke()
 
         phase = GamePhase.PLAYING
         hp = MAX_PLAYER_HP
@@ -162,8 +188,11 @@ class DroneSimulation(
         lastShotClockSec = -10f
         hitMarkerSec = 0f
         hurtFlash = 0f
+        scoped = false
         pendingSingleShot = false
         pendingReload = false
+        spatialBuzzMap.clear()
+        audioSink.onSpatialBuzz(emptyMap())
         startNextWave()
         publishHud(viewSector = 0, arrow = null, vpMatrix = null)
     }
@@ -489,6 +518,7 @@ class DroneSimulation(
                         damage = dmg,
                     )
                 )
+                audioSink.onEnemyFire()
             }
         }
 
@@ -516,12 +546,35 @@ class DroneSimulation(
                 projectiles.removeAt(sIdx)
                 hp = max(0, hp - s.damage)
                 hurtFlash = 1f
+                audioSink.onHurt()
                 if (hp <= 0) {
                     phase = GamePhase.GAME_OVER
                     fireHeld = false
+                    scoped = false
+                    audioSink.onSpatialBuzz(emptyMap())
+                    audioSink.onGameOver()
                 }
             }
             sIdx--
+        }
+
+        // Update spatial stereo drone buzz from nearest visible drone of each kind.
+        if (phase == GamePhase.PLAYING) {
+            spatialBuzzMap.clear()
+            val viewQuat = camToWorld.conjugate()
+            for (i in drones.indices) {
+                val d = drones[i]
+                if (!d.visible) continue
+                val inCam = viewQuat.rotate(d.pos)
+                val dist = sqrt(inCam.x * inCam.x + inCam.y * inCam.y + inCam.z * inCam.z)
+                val gain = (0.85f / max(3f, dist)).coerceIn(0f, 1f)
+                val pan = (inCam.x / 5f).coerceIn(-1f, 1f)
+                val prev = spatialBuzzMap[d.kind]
+                if (prev == null || gain > prev.first) {
+                    spatialBuzzMap[d.kind] = Pair(gain, pan)
+                }
+            }
+            audioSink.onSpatialBuzz(spatialBuzzMap)
         }
 
         // Compute off-screen directional arrow pointing to an unseen drone.
@@ -537,6 +590,7 @@ class DroneSimulation(
             return
         }
         reloadingSec = RELOAD_DURATION_SEC
+        audioSink.onReloadStart()
     }
 
     private fun tryFire(camToWorld: Quaternion) {
@@ -545,6 +599,7 @@ class DroneSimulation(
 
         if (mag <= 0) {
             lastShotClockSec = clockSec
+            audioSink.onEmptyClick()
             if (spare > 0) {
                 startReload()
             } else {
@@ -555,6 +610,8 @@ class DroneSimulation(
 
         lastShotClockSec = clockSec
         mag -= 1
+        audioSink.onGunshot()
+        onShotVisual?.invoke()
         if (mag == 0 && spare > 0) {
             autoReloadDelaySec = AUTO_RELOAD_DELAY_SEC
         }
@@ -562,8 +619,9 @@ class DroneSimulation(
         val forward = camToWorld.rotate(Vec3(0f, 0f, -1f))
         val right = camToWorld.rotate(Vec3(1f, 0f, 0f))
         val up = camToWorld.rotate(Vec3(0f, 1f, 0f))
-        val sx = randRange(-HIP_FIRE_SPREAD, HIP_FIRE_SPREAD)
-        val sy = randRange(-HIP_FIRE_SPREAD, HIP_FIRE_SPREAD)
+        val spread = if (scoped) 0f else HIP_FIRE_SPREAD
+        val sx = randRange(-spread, spread)
+        val sy = randRange(-spread, spread)
         val rawDirX = forward.x + right.x * sx + up.x * sy
         val rawDirY = forward.y + right.y * sx + up.y * sy
         val rawDirZ = forward.z + right.z * sx + up.z * sy
@@ -616,6 +674,7 @@ class DroneSimulation(
             bestDrone.flinchSec = 0.15f
             bestDrone.hitFlashSec = 0.10f
             hitMarkerSec = 0.15f
+            audioSink.onHit()
 
             val pId = nextPopupId++
             popupWorldPos[pId] = bestDrone.pos
@@ -641,6 +700,7 @@ class DroneSimulation(
                 score += bestDrone.kind.score
                 kills += 1
                 spare += KILL_SPARE_BONUS
+                audioSink.onExplosion()
             }
         }
     }
@@ -765,6 +825,9 @@ class DroneSimulation(
             viewSector = viewSector,
             hitMarkerActive = hitMarkerSec > 0f,
             hurtFlashAlpha = hurtFlash,
+            scoped = isScoped(),
+            zoomRatio = currentZoomRatio,
+            recoilAmount = currentRecoil,
             bannerMessage = bannerMsg,
             arrow = arrow,
             damagePopups = popupsCopy,

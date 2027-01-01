@@ -11,6 +11,7 @@ import {
 import {
   downloadPhaseZip,
   getPhaseFiles,
+  getPhaseFolderName,
   type BuildPhase,
   type ProjectFileEntry,
 } from './data/projectFiles';
@@ -85,35 +86,72 @@ const PHASE_CHECKLISTS: Record<
         'Empty the 25-round mag to confirm 0.8 s auto-reload. Clear Wave 1 to confirm +50 spare ammo on Wave 2. Let HP reach 0 to confirm Drone Swarm Won and working Restart.',
     },
   ],
+  phase3: [
+    {
+      id: 'gun_pbr',
+      title: 'Desert Eagle PBR & shot animations',
+      detail:
+        'Verify the 3D right hand and brushed steel Desert Eagle render in front of drones with red dot sight, slide blowback, radial muzzle flash light, tumbling brass shell casings, reload drop/tilt, and zero world shake.',
+    },
+    {
+      id: 'scope_sync',
+      title: 'Synchronized 2.5× scope & transparent ring',
+      detail:
+        'Confirm camera imagery and 3D drones zoom together smoothly with zero drift. Verify the machined metal scope ring keeps the outer camera fully visible (no black sides).',
+    },
+    {
+      id: 'scope_touch',
+      title: 'Scope tap/hold & multi-touch fire',
+      detail:
+        'Short tap SCOPE (< 250 ms) to toggle on/off; hold SCOPE (>= 250 ms) for momentary zoom. Hold SCOPE with one thumb and tap/hold FIRE with the other to confirm zero-spread scoped shooting.',
+    },
+    {
+      id: 'audio_spatial',
+      title: 'Synthesized audio & stereo drone buzz',
+      detail:
+        'Confirm gunshot, 3-stage reload clicks, scope in/out, hit chime, drone fire, explosion, ambient wind, game over, and left/right spatial buzz panning toward nearest visible drones.',
+    },
+    {
+      id: 'haptics_mute',
+      title: 'Vibration feedback & Sound toggle',
+      detail:
+        'Feel short vibration on shooting and stronger pulse on damage. Tap Sound off in the bottom-left bar to confirm all audio effects and loops mute cleanly.',
+    },
+  ],
 };
 
 const ROADMAP = [
   {
     phase: 'Phase 1',
+    key: 'phase1' as BuildPhase | null,
     status: 'Available to download',
     scope:
       'CameraX full-screen preview, quaternion sensor aiming with display rotation remap, exact camera FOV matching, strict gyroscope check, permission/retry UI, and one world-locked OpenGL ES 3.0 cube.',
   },
   {
     phase: 'Phase 2',
+    key: 'phase2' as BuildPhase | null,
     status: 'Available to download',
     scope:
       'Six 60° sectors (3–4 drones each), visible 180° window, three depth tiers (4.5 m / 8 m / 13 m), off-screen unseen arrows, Normal/Guard/Hexa/Boss drones, warp-in/smoke/explosions, turn-based 2 s enemy fire, and ray-hit shooting.',
   },
   {
     phase: 'Phase 3',
-    status: 'Pending',
+    key: 'phase3' as BuildPhase | null,
+    status: 'Available to download',
     scope:
-      '3D right hand + PBR Desert Eagle with procedural noise/normal/roughness maps, red dot sight, recoil, slide blowback, shell casings, 2.5× synchronized scope zoom, vibration, and synthesized AudioTrack/SoundPool audio.',
+      '3D right hand + PBR Desert Eagle with procedural noise/normal/roughness maps, red dot sight, recoil, slide blowback, shell casings, 2.5× synchronized scope zoom with metal ring, vibration, and synthesized AudioTrack audio.',
   },
   {
     phase: 'Phase 4',
+    key: null as BuildPhase | null,
     status: 'Pending',
     scope:
       'Animated desert home screen with drone/gun preview, Pause menu, and persistent Settings (volume, sound toggle, button scales 0.7–1.6, FOV trim).',
   },
   {
     phase: 'Phase 5',
+    key: null as BuildPhase | null,
     status: 'Pending',
     scope:
       'Allocation-free render loop profiling, shader/draw-call batching, thermal stability, and 60 fps target tuning across mid-range Android hardware.',
@@ -138,10 +176,10 @@ function formatBytes(bytes: number): string {
 }
 
 export default function App() {
-  const [selectedPhase, setSelectedPhase] = useState<BuildPhase>('phase1');
+  const [selectedPhase, setSelectedPhase] = useState<BuildPhase>('phase3');
   const [activeTab, setActiveTab] = useState<ViewTab>('files');
   const [selectedPath, setSelectedPath] = useState<string>(
-    'app/src/main/java/com/ardronewars/gl/WorldCubeRenderer.kt',
+    'app/src/main/java/com/ardronewars/gl/WeaponRenderer.kt',
   );
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -173,10 +211,13 @@ export default function App() {
   function handlePhaseChange(phase: BuildPhase) {
     setSelectedPhase(phase);
     const nextFiles = getPhaseFiles(phase);
-    const preferred =
+    const preferredName =
       phase === 'phase1'
-        ? nextFiles.find((f) => f.fileName === 'WorldCubeRenderer.kt')
-        : nextFiles.find((f) => f.fileName === 'DroneSimulation.kt');
+        ? 'WorldCubeRenderer.kt'
+        : phase === 'phase2'
+          ? 'DroneSimulation.kt'
+          : 'WeaponRenderer.kt';
+    const preferred = nextFiles.find((f) => f.fileName === preferredName);
     setSelectedPath(preferred?.path ?? nextFiles[0]?.path ?? '');
   }
 
@@ -208,8 +249,9 @@ export default function App() {
   }
 
   const completedChecks = checklist.filter((c) => checkedIds[c.id]).length;
-  const phaseLabel = selectedPhase === 'phase1' ? 'Phase 1' : 'Phase 2';
-  const folderName = selectedPhase === 'phase1' ? 'ARDroneWars-Phase1' : 'ARDroneWars-Phase2';
+  const phaseLabel =
+    selectedPhase === 'phase1' ? 'Phase 1' : selectedPhase === 'phase2' ? 'Phase 2' : 'Phase 3';
+  const folderName = getPhaseFolderName(selectedPhase);
 
   return (
     <div className="min-h-screen bg-[#0b0e12] text-[#e6ebf1] flex flex-col">
@@ -275,31 +317,25 @@ export default function App() {
                 {phaseLabel} Native Android Project
                 {selectedPhase === 'phase1'
                   ? ' (Camera, Sensors & World-Locked Cube)'
-                  : ' (Drones, Sectors & Shooting)'}
+                  : selectedPhase === 'phase2'
+                    ? ' (Drones, Sectors & Shooting)'
+                    : ' (Desert Eagle, Scope, FX & Audio)'}
               </h1>
               <div className="inline-flex items-center gap-1 p-1 bg-[#18202a] rounded-md border border-[#24303e]">
-                <button
-                  type="button"
-                  onClick={() => handlePhaseChange('phase1')}
-                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedPhase === 'phase1'
-                      ? 'bg-[#e8a020] text-[#1a1205]'
-                      : 'text-[#9aa6b5] hover:text-[#f3f6fa]'
-                  }`}
-                >
-                  Phase 1
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePhaseChange('phase2')}
-                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedPhase === 'phase2'
-                      ? 'bg-[#e8a020] text-[#1a1205]'
-                      : 'text-[#9aa6b5] hover:text-[#f3f6fa]'
-                  }`}
-                >
-                  Phase 2
-                </button>
+                {(['phase1', 'phase2', 'phase3'] as BuildPhase[]).map((phase) => (
+                  <button
+                    key={phase}
+                    type="button"
+                    onClick={() => handlePhaseChange(phase)}
+                    className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      selectedPhase === phase
+                        ? 'bg-[#e8a020] text-[#1a1205]'
+                        : 'text-[#9aa6b5] hover:text-[#f3f6fa]'
+                    }`}
+                  >
+                    {phase === 'phase1' ? 'Phase 1' : phase === 'phase2' ? 'Phase 2' : 'Phase 3'}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -315,7 +351,7 @@ export default function App() {
           </div>
 
           <p className="text-sm text-[#9aa6b5] max-w-4xl leading-relaxed">
-            Both Phase 1 and Phase 2 standalone Android Studio projects are ready (zero XML
+            Phase 1, Phase 2, and Phase 3 standalone Android Studio projects are ready (zero XML
             layouts, zero Java, zero WebView/NDK, offline). Select a phase above and click Download
             ZIP to build and test on your phone.
           </p>
@@ -492,7 +528,7 @@ export default function App() {
           <div className="max-w-3xl w-full mx-auto px-6 py-10">
             <h2 className="text-xl font-semibold text-[#f3f6fa] pb-2">Build Phases</h2>
             <p className="text-sm text-[#8d99a8] pb-6 border-b border-[#1d242e]">
-              Download either Phase 1 or Phase 2 directly using the buttons below.
+              Download Phase 1, Phase 2, or Phase 3 directly using the buttons below.
             </p>
 
             <div className="divide-y divide-[#1d242e]">
@@ -505,19 +541,15 @@ export default function App() {
                     <div className="text-sm font-semibold text-[#f3f6fa]">{row.phase}</div>
                     <div
                       className={`text-xs mt-0.5 ${
-                        row.phase === 'Phase 1' || row.phase === 'Phase 2'
-                          ? 'text-[#e8a020]'
-                          : 'text-[#7c8896]'
+                        row.key ? 'text-[#e8a020]' : 'text-[#7c8896]'
                       }`}
                     >
                       {row.status}
                     </div>
-                    {(row.phase === 'Phase 1' || row.phase === 'Phase 2') && (
+                    {row.key && (
                       <button
                         type="button"
-                        onClick={() =>
-                          handleDownloadZip(row.phase === 'Phase 1' ? 'phase1' : 'phase2')
-                        }
+                        onClick={() => handleDownloadZip(row.key!)}
                         className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#e8a020] hover:text-[#f0ad38] cursor-pointer"
                       >
                         <Download className="h-3.5 w-3.5" />

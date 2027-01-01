@@ -5,21 +5,24 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.ardronewars.game.DroneEntity
 import com.ardronewars.game.DroneSimulation
+import com.ardronewars.game.DroneSimulationConstants
 import com.ardronewars.sensor.OrientationTracker
 import com.ardronewars.sensor.SensorStatus
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.tan
 
 /**
- * Pure Kotlin OpenGL ES 3.0 transparent renderer for Phase 2.
- * Renders all visible drones across the active 180-degree (3-sector) window,
- * spinning 4/6 rotors, blinking nav lights, Boss rotating rings, world-space
- * health bars, glowing enemy projectiles, and pooled GPU particles.
+ * Pure Kotlin OpenGL ES 3.0 transparent renderer for Phase 3.
+ * Renders world-locked drones, rotating boss rings, world-space health bars,
+ * glowing enemy projectiles, GPU particles, synchronized 2.5x zoom FOV, and the
+ * 3D PBR Desert Eagle + right hand + muzzle flash + tumbling brass shell casings.
  */
 class DroneWorldRenderer(
     private val orientationTracker: OrientationTracker,
@@ -28,7 +31,8 @@ class DroneWorldRenderer(
 ) : GLSurfaceView.Renderer {
 
     @Volatile
-    private var verticalFovDeg: Float = 55f
+    private var baseVerticalFovDeg: Float = 55f
+    private var currentFovDeg: Float = 55f
 
     private var meshProgramId = 0
     private var uMvpLoc = -1
@@ -41,6 +45,9 @@ class DroneWorldRenderer(
     private var viewportWidth = 1
     private var viewportHeight = 1
     private var lastFrameNs = 0L
+
+    private val textures = ProceduralTextures()
+    private val weaponRenderer = WeaponRenderer(textures)
 
     // Shared procedural meshes (created once per EGL context).
     private lateinit var hullMesh: GpuMesh
@@ -63,7 +70,7 @@ class DroneWorldRenderer(
     private val barMatrix = FloatArray(16)
 
     fun setVerticalFovDegrees(fovDeg: Float) {
-        verticalFovDeg = fovDeg.coerceIn(10f, 150f)
+        baseVerticalFovDeg = fovDeg.coerceIn(10f, 150f)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -90,7 +97,15 @@ class DroneWorldRenderer(
         coneMesh = MeshLibrary.createCone(radius = 0.09f, height = 0.25f, segments = 12)
         quadMesh = MeshLibrary.createUnitQuad()
 
+        textures.initGl()
+        weaponRenderer.initGl()
         particleSystem.initGl()
+
+        // Connect simulation events directly to weapon visual animations on GL thread.
+        simulation.onShotVisual = { weaponRenderer.onShotFired() }
+        simulation.onResetVisual = { weaponRenderer.reset() }
+
+        currentFovDeg = baseVerticalFovDeg
         lastFrameNs = 0L
     }
 
@@ -113,9 +128,22 @@ class DroneWorldRenderer(
 
         val snapshot = orientationTracker.snapshot
         val trackingActive = snapshot.status !is SensorStatus.NoGyroscope
+        val scoped = simulation.isScoped()
+
+        // Smooth 2.5x synchronized FOV zoom (camera PreviewView scales by exact tan/tan ratio).
+        val baseHalfTan = tan(Math.toRadians(baseVerticalFovDeg * 0.5)).toFloat().coerceAtLeast(0.05f)
+        val scopedFovDeg = Math.toDegrees(
+            2.0 * atan((baseHalfTan / DroneSimulationConstants.SCOPE_ZOOM_FACTOR).toDouble())
+        ).toFloat()
+        val targetFov = if (scoped) scopedFovDeg else baseVerticalFovDeg
+        currentFovDeg += (targetFov - currentFovDeg) * min(1f, dtSec * 14f)
+        val currentHalfTan = tan(Math.toRadians(currentFovDeg * 0.5)).toFloat().coerceAtLeast(0.05f)
+        val zoomRatio = (baseHalfTan / currentHalfTan).coerceIn(1f, DroneSimulationConstants.SCOPE_ZOOM_FACTOR + 0.05f)
+
+        simulation.updateCameraZoomTelemetry(zoomRatio, weaponRenderer.getRecoilAmount())
 
         val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
-        Matrix.perspectiveM(projMatrix, 0, verticalFovDeg, aspect, 0.05f, 120f)
+        Matrix.perspectiveM(projMatrix, 0, currentFovDeg, aspect, 0.05f, 120f)
         snapshot.viewQuaternion.toRotationMatrix4(viewMatrix)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
@@ -128,7 +156,7 @@ class DroneWorldRenderer(
 
         if (!trackingActive) return
 
-        // Draw solid drones & enemy projectiles.
+        // Draw world-locked drones & enemy projectiles.
         GLES30.glUseProgram(meshProgramId)
         GLES30.glUniform3f(uLightDirLoc, 0.48f, 0.80f, 0.36f)
 
@@ -139,7 +167,6 @@ class DroneWorldRenderer(
             drawDrone(d)
         }
 
-        // Draw glowing enemy projectiles.
         val shots = simulation.projectiles
         for (i in shots.indices) {
             val s = shots[i]
@@ -165,12 +192,22 @@ class DroneWorldRenderer(
         }
         GLES30.glEnable(GLES30.GL_CULL_FACE)
 
-        // Draw additive GPU particle cloud (warp-in, smoke, charge sparks, trails, explosions).
+        // Draw additive GPU particle cloud (warp-in, smoke, charge sparks, tracers, explosions).
         particleSystem.updateAndDraw(
             dt = dtSec,
             vpMatrix = vpMatrix,
             viewportHeight = viewportHeight,
-            vFovDeg = verticalFovDeg,
+            vFovDeg = currentFovDeg,
+        )
+
+        // Draw 3D right hand + PBR Desert Eagle + muzzle flash + shell casings in camera space.
+        weaponRenderer.updateAndDraw(
+            dt = dtSec,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            camFovDeg = currentFovDeg,
+            scoped = scoped,
+            reloading = simulation.isReloading(),
         )
     }
 
@@ -191,52 +228,42 @@ class DroneWorldRenderer(
         Matrix.rotateM(droneRoot, 0, flinchDeg, 0f, 0f, 1f)
         Matrix.scaleM(droneRoot, 0, d.renderScale, d.renderScale, d.renderScale)
 
-        // Main sculpted armored hull
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.scaleM(partMatrix, 0, 1.0f, 0.55f, 1.15f)
         Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
         drawPart(hullMesh, modelMatrix, br, bg, bb, flash * 0.45f, flash * 0.25f, flash * 0.1f, 0.72f)
 
-        // Upper dark canopy dome
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.translateM(partMatrix, 0, 0f, 0.10f, 0.02f)
         Matrix.scaleM(partMatrix, 0, 0.13f, 0.078f, 0.169f)
         Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
         drawPart(sphereMesh, modelMatrix, 0.16f, 0.18f, 0.21f, 0f, 0f, 0f, 0.85f)
 
-        // Glowing eye sensor (bright pulsing telegraph 0.7 s before firing)
         val eg = d.eyeGlowIntensity
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.translateM(partMatrix, 0, 0f, 0f, 0.28f)
         Matrix.scaleM(partMatrix, 0, 0.06f, 0.06f, 0.06f)
         Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
         drawPart(
-            sphereMesh,
-            modelMatrix,
+            sphereMesh, modelMatrix,
             kind.eyeR * 0.35f, kind.eyeG * 0.35f, kind.eyeB * 0.35f,
-            kind.eyeR * eg, kind.eyeG * eg, kind.eyeB * eg,
-            0.0f,
+            kind.eyeR * eg, kind.eyeG * eg, kind.eyeB * eg, 0.0f,
         )
 
-        // Eye bezel torus ring
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.translateM(partMatrix, 0, 0f, 0f, 0.27f)
         Matrix.scaleM(partMatrix, 0, 0.078f, 0.078f, 0.08f)
         Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
         drawPart(thickRingMesh, modelMatrix, 0.15f, 0.16f, 0.18f, 0f, 0f, 0f, 0.85f)
 
-        // Arms, guard rings, and spinning rotors (4 for Normal/Guard/Boss, 6 for Hexa)
         val armCount = kind.rotorCount
         val rotorSpinDeg = Math.toDegrees(d.rotorAngle.toDouble()).toFloat()
         for (n in 0 until armCount) {
             val q = ((n + 0.5f) * (2f * PI.toFloat()) / armCount)
-            val cosQ = cos(q)
-            val sinQ = sin(q)
-            val tipX = cosQ * 0.50f
-            val tipZ = sinQ * 0.50f
+            val cosQ = cos(q); val sinQ = sin(q)
+            val tipX = cosQ * 0.50f; val tipZ = sinQ * 0.50f
             val armDeg = Math.toDegrees((-q).toDouble()).toFloat()
 
-            // Arm strut
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.translateM(partMatrix, 0, tipX * 0.5f, 0.02f, tipZ * 0.5f)
             Matrix.rotateM(partMatrix, 0, armDeg, 0f, 1f, 0f)
@@ -244,7 +271,6 @@ class DroneWorldRenderer(
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(boxMesh, modelMatrix, br, bg, bb, 0f, 0f, 0f, 0.72f)
 
-            // Rotor guard ring
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.translateM(partMatrix, 0, tipX, 0.07f, tipZ)
             Matrix.rotateM(partMatrix, 0, 90f, 1f, 0f, 0f)
@@ -252,7 +278,6 @@ class DroneWorldRenderer(
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(ringMesh, modelMatrix, br, bg, bb, 0f, 0f, 0f, 0.78f)
 
-            // Fast-spinning rotor blade
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.translateM(partMatrix, 0, tipX, 0.082f, tipZ)
             Matrix.rotateM(partMatrix, 0, rotorSpinDeg + n * 47f, 0f, 1f, 0f)
@@ -261,7 +286,6 @@ class DroneWorldRenderer(
             drawPart(boxMesh, modelMatrix, 0.12f, 0.13f, 0.15f, 0f, 0f, 0f, 0.65f)
         }
 
-        // Guard / Hexa / Boss dual chin weapon rails
         if (kind.hasChinRails) {
             for (side in -1..1 step 2) {
                 Matrix.setIdentityM(partMatrix, 0)
@@ -272,7 +296,6 @@ class DroneWorldRenderer(
             }
         }
 
-        // Blinking navigation lamps (red left, green right)
         if (d.lampLeftOn) {
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.translateM(partMatrix, 0, -0.20f, 0.10f, -0.14f)
@@ -288,28 +311,24 @@ class DroneWorldRenderer(
             drawPart(sphereMesh, modelMatrix, 0.1f, 1f, 0.35f, 0.1f, 1.8f, 0.4f, 0f)
         }
 
-        // Boss extras: top cone spire + equatorial ring + 2 rotating tilted outer rings
         if (kind.hasBossRings) {
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.translateM(partMatrix, 0, 0f, 0.24f, 0f)
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(coneMesh, modelMatrix, br, bg, bb, 0f, 0f, 0f, 0.80f)
 
-            // Equatorial ring
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.rotateM(partMatrix, 0, 90f, 1f, 0f, 0f)
             Matrix.scaleM(partMatrix, 0, 0.56f, 0.56f, 0.36f)
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(ringMesh, modelMatrix, kind.eyeR * 0.4f, kind.eyeG * 0.4f, kind.eyeB * 0.4f, kind.eyeR * eg, kind.eyeG * eg, kind.eyeB * eg, 0.2f)
 
-            // Rotating ring 1
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.rotateM(partMatrix, 0, Math.toDegrees(d.ringAngleX.toDouble()).toFloat(), 1f, 0f, 0f)
             Matrix.scaleM(partMatrix, 0, 0.62f, 0.62f, 0.24f)
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(ringMesh, modelMatrix, kind.eyeR * 0.4f, kind.eyeG * 0.4f, kind.eyeB * 0.4f, kind.eyeR * 1.3f, kind.eyeG * 1.3f, kind.eyeB * 1.3f, 0.1f)
 
-            // Rotating ring 2
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.rotateM(partMatrix, 0, Math.toDegrees(d.ringAngleY.toDouble()).toFloat(), 0f, 1f, 0f)
             Matrix.scaleM(partMatrix, 0, 0.72f, 0.72f, 0.22f)
@@ -324,19 +343,16 @@ class DroneWorldRenderer(
         val barH = 0.068f * d.renderScale
         val offsetY = 0.42f * d.renderScale
 
-        // Position billboard above drone facing camera plane.
         System.arraycopy(billboardRoot, 0, barMatrix, 0, 16)
         barMatrix[12] = d.pos.x
         barMatrix[13] = d.pos.y + offsetY
         barMatrix[14] = d.pos.z
 
-        // Dark background border
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.scaleM(partMatrix, 0, barW, barH, 1f)
         Matrix.multiplyMM(modelMatrix, 0, barMatrix, 0, partMatrix, 0)
         drawPart(quadMesh, modelMatrix, 0.06f, 0.07f, 0.08f, 0.04f, 0.05f, 0.06f, 0f)
 
-        // Inner HP fill bar (left-aligned, slight Z push forward to avoid z-fighting)
         if (ratio > 0f) {
             val innerW = barW * 0.94f * ratio
             val innerH = barH * 0.68f
@@ -420,7 +436,6 @@ void main() {
     lit += vec3(1.0, 0.62, 0.28) * rim;
     lit += uEmissive;
 
-    // Simple tone curve so bright emissive glows never clip harshly.
     vec3 mapped = lit / (lit + vec3(0.45)) * 1.45;
     fragColor = vec4(clamp(mapped, 0.0, 1.0), 1.0);
 }

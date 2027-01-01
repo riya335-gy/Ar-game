@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -31,13 +32,14 @@ import kotlin.math.abs
 
 /**
  * Full-screen CameraX back camera preview using PreviewView (FILL_CENTER).
- * Reports exact camera FOV whenever layout, display rotation, stream size, or
- * live lens focal length changes.
+ * Scales smoothly via graphicsLayer in mathematical lockstep with the OpenGL virtual FOV
+ * during 2.5x scoping so camera imagery and 3D drones stay pixel-locked with zero lens-switch lag.
  */
 @OptIn(ExperimentalCamera2Interop::class)
 @Composable
 fun CameraPreviewLayer(
     modifier: Modifier = Modifier,
+    zoomRatio: Float = 1f,
     onFovUpdated: (CameraFovInfo) -> Unit,
     onCameraError: (String) -> Unit,
 ) {
@@ -181,7 +183,11 @@ fun CameraPreviewLayer(
     }
 
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.graphicsLayer {
+            val s = zoomRatio.coerceIn(1f, 3.5f)
+            scaleX = s
+            scaleY = s
+        },
         factory = { previewView },
     )
 }

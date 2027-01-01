@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.ardronewars.audio.Haptics
+import com.ardronewars.audio.SoundEngine
 import com.ardronewars.sensor.OrientationTracker
 import com.ardronewars.ui.ArDroneWarsTheme
 import com.ardronewars.ui.GameScreen
@@ -27,6 +29,8 @@ import com.ardronewars.ui.GameScreen
 class MainActivity : ComponentActivity() {
 
     private lateinit var orientationTracker: OrientationTracker
+    private lateinit var soundEngine: SoundEngine
+    private lateinit var haptics: Haptics
 
     private var hasCameraPermission by mutableStateOf(false)
     private var permanentlyDenied by mutableStateOf(false)
@@ -42,6 +46,7 @@ class MainActivity : ComponentActivity() {
         } else {
             permanentlyDenied = false
             orientationTracker.start()
+            soundEngine.start()
         }
     }
 
@@ -54,6 +59,8 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
 
         orientationTracker = OrientationTracker(this)
+        soundEngine = SoundEngine()
+        haptics = Haptics(this)
         val supportsGlEs3 = checkOpenGlEs3Support()
 
         hasCameraPermission = ContextCompat.checkSelfPermission(
@@ -72,6 +79,8 @@ class MainActivity : ComponentActivity() {
                     permanentlyDenied = permanentlyDenied,
                     supportsGlEs3 = supportsGlEs3,
                     orientationTracker = orientationTracker,
+                    soundEngine = soundEngine,
+                    haptics = haptics,
                     onRetryPermission = { launchCameraPermissionPrompt() },
                     onOpenSettings = { openAppSettings() },
                 )
@@ -90,12 +99,19 @@ class MainActivity : ComponentActivity() {
         if (grantedNow) {
             permanentlyDenied = false
             orientationTracker.start()
+            soundEngine.start()
         }
     }
 
     override fun onPause() {
+        soundEngine.pause()
         orientationTracker.stop()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        soundEngine.release()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -1,5 +1,6 @@
 package com.ardronewars.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -42,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -49,10 +52,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ardronewars.audio.Haptics
+import com.ardronewars.audio.SoundEngine
 import com.ardronewars.camera.CameraFovInfo
 import com.ardronewars.camera.CameraPreviewLayer
 import com.ardronewars.game.ArrowDirection
+import com.ardronewars.game.DroneKind
 import com.ardronewars.game.DroneSimulation
+import com.ardronewars.game.GameAudioSink
 import com.ardronewars.game.GameHudState
 import com.ardronewars.game.GamePhase
 import com.ardronewars.game.OffscreenArrow
@@ -62,7 +69,11 @@ import com.ardronewars.sensor.OrientationTracker
 import com.ardronewars.sensor.SensorStatus
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun GameScreen(
@@ -70,6 +81,8 @@ fun GameScreen(
     permanentlyDenied: Boolean,
     supportsGlEs3: Boolean,
     orientationTracker: OrientationTracker,
+    soundEngine: SoundEngine,
+    haptics: Haptics,
     onRetryPermission: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -91,7 +104,7 @@ fun GameScreen(
             body = if (permanentlyDenied) {
                 "Camera access is permanently denied. Open App Settings, tap Permissions, allow Camera, then return here."
             } else {
-                "AR Drone Wars renders world-locked 3D drones directly over the back camera. Grant Camera access to play Phase 2."
+                "AR Drone Wars renders world-locked 3D drones and your weapon directly over the back camera. Grant Camera access to play Phase 3."
             },
             primaryLabel = "Retry",
             onPrimaryClick = onRetryPermission,
@@ -101,8 +114,30 @@ fun GameScreen(
         return
     }
 
+    val audioSink = remember(soundEngine, haptics) {
+        object : GameAudioSink {
+            override fun onGunshot() {
+                soundEngine.playGunshot()
+                haptics.shot()
+            }
+
+            override fun onEmptyClick() = soundEngine.playEmptyClick()
+            override fun onReloadStart() = soundEngine.playReloadSequence()
+            override fun onScopeChanged(scoped: Boolean) = soundEngine.playScope(scoped)
+            override fun onHit() = soundEngine.playHit()
+            override fun onEnemyFire() = soundEngine.playDroneFire()
+            override fun onExplosion() = soundEngine.playExplosion()
+            override fun onHurt() = haptics.hurt()
+            override fun onGameOver() = soundEngine.playGameOver()
+            override fun onSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {
+                soundEngine.updateSpatialBuzz(gainByKind)
+            }
+        }
+    }
+
     val particleSystem = remember { ParticleSystem() }
-    val simulation = remember(particleSystem) { DroneSimulation(particleSystem) }
+    val simulation = remember(particleSystem, audioSink) { DroneSimulation(particleSystem, audioSink) }
+    var muted by remember(soundEngine) { mutableStateOf(soundEngine.isMuted()) }
 
     var fovInfo by remember { mutableStateOf(CameraFovInfo.UNINITIALIZED) }
     var cameraError by remember { mutableStateOf<String?>(null) }
@@ -119,14 +154,15 @@ fun GameScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Layer 1: Full-screen CameraX back camera preview
+        // Layer 1: Full-screen CameraX back camera preview (scales in lockstep with 2.5x OpenGL zoom)
         CameraPreviewLayer(
             modifier = Modifier.fillMaxSize(),
+            zoomRatio = hud.zoomRatio,
             onFovUpdated = { fovInfo = it },
             onCameraError = { cameraError = it },
         )
 
-        // Layer 2: Transparent OpenGL ES 3.0 drone & particle renderer above camera
+        // Layer 2: Transparent OpenGL ES 3.0 drone, particle & 3D weapon renderer above camera
         GlOverlayView(
             orientationTracker = orientationTracker,
             simulation = simulation,
@@ -134,6 +170,14 @@ fun GameScreen(
             verticalFovDeg = fovInfo.verticalFovDeg,
             modifier = Modifier.fillMaxSize(),
         )
+
+        // Layer 2b: Machined metal red-dot scope ring overlay (camera stays visible outside ring)
+        if (hud.scoped && hud.phase == GamePhase.PLAYING) {
+            ScopeRingOverlay(
+                recoil = hud.recoilAmount,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // Layer 3: Red damage vignette flash
         if (hud.hurtFlashAlpha > 0.01f) {
@@ -176,15 +220,15 @@ fun GameScreen(
             }
         }
 
-        // Layer 5: Minimal Phase 2 HUD
+        // Layer 5: Phase 3 HUD
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .padding(14.dp),
         ) {
-            // Center crosshair with hit marker flash
-            if (hud.phase == GamePhase.PLAYING) {
+            // Center crosshair (hidden while scoped unless flashing a hit marker)
+            if (hud.phase == GamePhase.PLAYING && (!hud.scoped || hud.hitMarkerActive)) {
                 CrosshairReticle(
                     hit = hud.hitMarkerActive,
                     modifier = Modifier.align(Alignment.Center),
@@ -268,15 +312,47 @@ fun GameScreen(
                             fontSize = 14.sp,
                         )
                     }
+
+                    OutlinedButton(
+                        onClick = {
+                            val next = !muted
+                            muted = next
+                            soundEngine.setMuted(next)
+                        },
+                        border = BorderStroke(1.dp, if (muted) TacticalDanger else TacticalBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = TacticalPanel,
+                            contentColor = if (muted) Color(0xFFFF8F85) else TacticalText,
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Text(
+                            text = if (muted) "Sound off" else "Sound on",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                        )
+                    }
                 }
 
-                // Bottom-right: Multi-touch safe Fire button (tap = 1 shot, hold = auto 0.32 s)
-                FireButton(
-                    enabled = sensorStatus is SensorStatus.Active,
-                    onFireDown = { simulation.setFireHeld(true) },
-                    onFireUp = { simulation.setFireHeld(false) },
+                // Bottom-right: Multi-touch safe Scope + Fire buttons (allows firing while scoped)
+                Row(
                     modifier = Modifier.align(Alignment.BottomEnd),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    ScopeButton(
+                        enabled = sensorStatus is SensorStatus.Active,
+                        isScoped = hud.scoped,
+                        getCurrentlyScoped = { simulation.isScoped() },
+                        onSetScoped = { simulation.setScoped(it) },
+                    )
+                    FireButton(
+                        enabled = sensorStatus is SensorStatus.Active,
+                        onFireDown = { simulation.setFireHeld(true) },
+                        onFireUp = { simulation.setFireHeld(false) },
+                    )
+                }
             }
 
             // Explicit blocking error overlay if no hardware gyroscope is present
@@ -506,6 +582,200 @@ private fun FireButton(
             fontWeight = FontWeight.Bold,
             fontSize = 19.sp,
             letterSpacing = 1.sp,
+        )
+    }
+}
+
+@Composable
+private fun ScopeButton(
+    enabled: Boolean,
+    isScoped: Boolean,
+    getCurrentlyScoped: () -> Boolean,
+    onSetScoped: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var pressed by remember { mutableStateOf(false) }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(78.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clip(CircleShape)
+            .background(
+                when {
+                    pressed -> Color(0xD8E8A020)
+                    isScoped -> Color(0xCC2C4A3B)
+                    else -> Color(0xCC18202A)
+                }
+            )
+            .border(
+                width = 2.dp,
+                color = if (isScoped || pressed) TacticalAmber else Color(0xFFF6EAD2),
+                shape = CircleShape,
+            )
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val wasScoped = getCurrentlyScoped()
+                    val downAtMs = SystemClock.elapsedRealtime()
+                    pressed = true
+                    // Immediately zoom in on touch-down so hold feels instant.
+                    onSetScoped(true)
+                    try {
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            val heldMs = SystemClock.elapsedRealtime() - downAtMs
+                            if (heldMs < 250L) {
+                                // Short tap toggles scope state.
+                                onSetScoped(!wasScoped)
+                            } else {
+                                // Hold (>= 250 ms) is momentary while pressed.
+                                onSetScoped(false)
+                            }
+                        } else {
+                            onSetScoped(false)
+                        }
+                    } finally {
+                        pressed = false
+                    }
+                }
+            },
+    ) {
+        Text(
+            text = "SCOPE",
+            color = if (pressed) Color(0xFF1A1205) else TacticalText,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            letterSpacing = 0.8.sp,
+        )
+    }
+}
+
+@Composable
+private fun ScopeRingOverlay(
+    recoil: Float,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            translationY = -recoil * 16.dp.toPx()
+            val sc = 1f + recoil * 0.04f
+            scaleX = sc
+            scaleY = sc
+        }
+    ) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val minDim = min(size.width, size.height)
+        val innerR = minDim * 0.34f
+        val ringW = minDim * 0.036f
+        val outerR = innerR + ringW
+
+        // Faint cyan-tinted glass interior (NO black masking outside the ring!)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0x0664D2FF),
+                    Color(0x143FA8E0),
+                    Color(0x281B5E86),
+                ),
+                center = Offset(cx, cy),
+                radius = innerR,
+            ),
+            radius = innerR,
+            center = Offset(cx, cy),
+        )
+
+        // Subtle diagonal glass glare arc
+        drawLine(
+            color = Color.White.copy(alpha = 0.09f),
+            start = Offset(cx - innerR * 0.58f, cy - innerR * 0.52f),
+            end = Offset(cx + innerR * 0.16f, cy - innerR * 0.82f),
+            strokeWidth = 3.dp.toPx(),
+        )
+
+        // Outer machined metal bezel (transparent outside!)
+        drawCircle(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF3E454E),
+                    Color(0xFF181C21),
+                    Color(0xFF565F6B),
+                    Color(0xFF1D2228),
+                ),
+                start = Offset(cx - outerR, cy - outerR),
+                end = Offset(cx + outerR, cy + outerR),
+            ),
+            radius = innerR + ringW * 0.5f,
+            center = Offset(cx, cy),
+            style = Stroke(width = ringW),
+        )
+
+        // Thin bright chamfer edges
+        drawCircle(
+            color = Color(0xAA9DA8B6),
+            radius = outerR,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.4.dp.toPx()),
+        )
+        drawCircle(
+            color = Color(0xCC0C0F13),
+            radius = innerR,
+            center = Offset(cx, cy),
+            style = Stroke(width = 2.dp.toPx()),
+        )
+        drawCircle(
+            color = Color(0x554CC2FF),
+            radius = innerR - 1.5.dp.toPx(),
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        // Radial knurling tick marks around bezel
+        val tickCount = 36
+        for (i in 0 until tickCount) {
+            val angle = i * (2.0 * PI / tickCount)
+            val isMajor = i % 9 == 0
+            val r0 = innerR + ringW * (if (isMajor) 0.12f else 0.28f)
+            val r1 = outerR - ringW * (if (isMajor) 0.12f else 0.28f)
+            val ca = cos(angle).toFloat()
+            val sa = sin(angle).toFloat()
+            drawLine(
+                color = if (isMajor) Color(0xCCDCE4EE) else Color(0x667B8694),
+                start = Offset(cx + ca * r0, cy + sa * r0),
+                end = Offset(cx + ca * r1, cy + sa * r1),
+                strokeWidth = if (isMajor) 2.dp.toPx() else 1.dp.toPx(),
+            )
+        }
+
+        // Precision optical crosshair lines with clear center gap
+        val lineCol = Color.White.copy(alpha = 0.42f)
+        val lineW = 1.dp.toPx()
+        val gap = innerR * 0.12f
+        val end = innerR * 0.92f
+        drawLine(lineCol, Offset(cx - end, cy), Offset(cx - gap, cy), lineW)
+        drawLine(lineCol, Offset(cx + gap, cy), Offset(cx + end, cy), lineW)
+        drawLine(lineCol, Offset(cx, cy - end), Offset(cx, cy - gap), lineW)
+        drawLine(lineCol, Offset(cx, cy + gap), Offset(cx, cy + end), lineW)
+
+        // Glowing red dot sight reticle
+        drawCircle(
+            color = Color(0x44FF2D20),
+            radius = 9.dp.toPx(),
+            center = Offset(cx, cy),
+        )
+        drawCircle(
+            color = Color(0xAAFF3B30),
+            radius = 5.dp.toPx(),
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+        drawCircle(
+            color = Color(0xFFFF261A),
+            radius = 2.6.dp.toPx(),
+            center = Offset(cx, cy),
         )
     }
 }

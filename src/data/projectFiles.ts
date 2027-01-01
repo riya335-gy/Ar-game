@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-export type BuildPhase = 'phase1' | 'phase2';
+export type BuildPhase = 'phase1' | 'phase2' | 'phase3';
 
 export interface ProjectFileEntry {
   path: string;
@@ -12,7 +12,13 @@ export interface ProjectFileEntry {
   byteSize: number;
 }
 
-const phase2Modules = import.meta.glob('/android/**/*', {
+const phase3Modules = import.meta.glob('/android/**/*', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+const phase2Overrides = import.meta.glob('/android-phase2/**/*', {
   query: '?raw',
   import: 'default',
   eager: true,
@@ -41,7 +47,15 @@ function detectLanguage(relPath: string): string {
   return 'Text';
 }
 
+const PHASE3_ONLY_PATHS = new Set([
+  'app/src/main/java/com/ardronewars/audio/Haptics.kt',
+  'app/src/main/java/com/ardronewars/audio/SoundEngine.kt',
+  'app/src/main/java/com/ardronewars/gl/ProceduralTextures.kt',
+  'app/src/main/java/com/ardronewars/gl/WeaponRenderer.kt',
+]);
+
 const PHASE1_EXCLUDED_PATHS = new Set([
+  ...PHASE3_ONLY_PATHS,
   'app/src/main/java/com/ardronewars/game/DroneTypes.kt',
   'app/src/main/java/com/ardronewars/game/DroneSimulation.kt',
   'app/src/main/java/com/ardronewars/gl/DroneWorldRenderer.kt',
@@ -53,6 +67,10 @@ const PHASE1_EXCLUDED_PATHS = new Set([
 const PREFERRED_ORDER = [
   'README.md',
   'app/src/main/java/com/ardronewars/MainActivity.kt',
+  'app/src/main/java/com/ardronewars/gl/WeaponRenderer.kt',
+  'app/src/main/java/com/ardronewars/gl/ProceduralTextures.kt',
+  'app/src/main/java/com/ardronewars/audio/SoundEngine.kt',
+  'app/src/main/java/com/ardronewars/audio/Haptics.kt',
   'app/src/main/java/com/ardronewars/game/DroneTypes.kt',
   'app/src/main/java/com/ardronewars/game/DroneSimulation.kt',
   'app/src/main/java/com/ardronewars/gl/WorldCubeRenderer.kt',
@@ -100,17 +118,32 @@ function buildEntries(rawMap: Record<string, string>): ProjectFileEntry[] {
     });
 }
 
+function createPhase3Map(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [absPath, content] of Object.entries(phase3Modules)) {
+    out[absPath.replace(/^\/android\//, '')] = content;
+  }
+  return out;
+}
+
 function createPhase2Map(): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [absPath, content] of Object.entries(phase2Modules)) {
-    out[absPath.replace(/^\/android\//, '')] = content;
+  for (const [absPath, content] of Object.entries(phase3Modules)) {
+    const rel = absPath.replace(/^\/android\//, '');
+    if (!PHASE3_ONLY_PATHS.has(rel)) {
+      out[rel] = content;
+    }
+  }
+  for (const [absPath, content] of Object.entries(phase2Overrides)) {
+    const rel = absPath.replace(/^\/android-phase2\//, '');
+    out[rel] = content;
   }
   return out;
 }
 
 function createPhase1Map(): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [absPath, content] of Object.entries(phase2Modules)) {
+  for (const [absPath, content] of Object.entries(phase3Modules)) {
     const rel = absPath.replace(/^\/android\//, '');
     if (!PHASE1_EXCLUDED_PATHS.has(rel)) {
       out[rel] = content;
@@ -126,14 +159,21 @@ function createPhase1Map(): Record<string, string> {
 const PHASE_FILE_CACHE: Record<BuildPhase, ProjectFileEntry[]> = {
   phase1: buildEntries(createPhase1Map()),
   phase2: buildEntries(createPhase2Map()),
+  phase3: buildEntries(createPhase3Map()),
 };
 
 export function getPhaseFiles(phase: BuildPhase): ProjectFileEntry[] {
   return PHASE_FILE_CACHE[phase];
 }
 
+export function getPhaseFolderName(phase: BuildPhase): string {
+  if (phase === 'phase1') return 'ARDroneWars-Phase1';
+  if (phase === 'phase2') return 'ARDroneWars-Phase2';
+  return 'ARDroneWars-Phase3';
+}
+
 export async function downloadPhaseZip(phase: BuildPhase): Promise<void> {
-  const folderName = phase === 'phase1' ? 'ARDroneWars-Phase1' : 'ARDroneWars-Phase2';
+  const folderName = getPhaseFolderName(phase);
   const files = getPhaseFiles(phase);
   const zip = new JSZip();
   const root = zip.folder(folderName);

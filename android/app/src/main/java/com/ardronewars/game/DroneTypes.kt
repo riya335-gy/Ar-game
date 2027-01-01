@@ -177,10 +177,27 @@ data class GameHudState(
     val viewSector: Int = 0,
     val hitMarkerActive: Boolean = false,
     val hurtFlashAlpha: Float = 0f,
+    val scoped: Boolean = false,
+    val zoomRatio: Float = 1f,
+    val recoilAmount: Float = 0f,
     val bannerMessage: String = "",
     val arrow: OffscreenArrow? = null,
     val damagePopups: List<DamagePopup> = emptyList(),
 )
+
+/** Audio & haptic callbacks emitted by the simulation without coupling game logic to Android APIs. */
+interface GameAudioSink {
+    fun onGunshot() {}
+    fun onEmptyClick() {}
+    fun onReloadStart() {}
+    fun onScopeChanged(scoped: Boolean) {}
+    fun onHit() {}
+    fun onEnemyFire() {}
+    fun onExplosion() {}
+    fun onHurt() {}
+    fun onGameOver() {}
+    fun onSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {}
+}
 
 object DroneSimulationConstants {
     const val SECTOR_COUNT = 6
@@ -202,6 +219,7 @@ object DroneSimulationConstants {
     const val HOVER_AMPLITUDE_M = 0.10f
     const val HOVER_CYCLE_SEC = 7.0f
     const val HIP_FIRE_SPREAD = 0.012f
+    const val SCOPE_ZOOM_FACTOR = 2.5f
     const val BULLET_MIN_DMG = 10
     const val BULLET_MAX_DMG = 15
     val TIER_DISTANCES_M = floatArrayOf(4.5f, 8.0f, 13.0f)
