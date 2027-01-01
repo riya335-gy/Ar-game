@@ -33,6 +33,10 @@ class ParticleSystem : GameParticleSink {
     private val gravity = FloatArray(MAX_PARTICLES)
 
     private var cursor = 0
+    private var aliveHint = 0
+    private var lastVpHeight = -1
+    private var lastFovDeg = -1f
+    private var cachedPointScale = 1f
 
     // Interleaved GPU vertex buffer: pos3 + tint3 + size1 = 7 floats per particle.
     private val vertexData = FloatArray(MAX_PARTICLES * FLOATS_PER_PARTICLE)
@@ -93,6 +97,7 @@ class ParticleSystem : GameParticleSink {
         this.life[i] = life
         this.maxLife[i] = max(0.01f, life)
         this.gravity[i] = gravity
+        if (aliveHint < MAX_PARTICLES) aliveHint++
     }
 
     override fun burst(
@@ -114,9 +119,11 @@ class ParticleSystem : GameParticleSink {
         for (i in 0 until MAX_PARTICLES) {
             life[i] = 0f
         }
+        aliveHint = 0
     }
 
     fun updateAndDraw(dt: Float, vpMatrix: FloatArray, viewportHeight: Int, vFovDeg: Float) {
+        if (aliveHint <= 0) return
         var activeCount = 0
         val drag = max(0f, 1f - 1.2f * dt)
 
@@ -149,6 +156,7 @@ class ParticleSystem : GameParticleSink {
             activeCount++
         }
 
+        aliveHint = activeCount
         if (activeCount == 0) return
 
         vertexBuffer.position(0)
@@ -159,7 +167,12 @@ class ParticleSystem : GameParticleSink {
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE)
         GLES30.glDepthMask(false)
 
-        val pointScale = viewportHeight * 0.5f / tan(Math.toRadians(vFovDeg * 0.5)).toFloat().coerceAtLeast(0.05f)
+        if (viewportHeight != lastVpHeight || vFovDeg != lastFovDeg) {
+            lastVpHeight = viewportHeight
+            lastFovDeg = vFovDeg
+            cachedPointScale = viewportHeight * 0.5f / tan(Math.toRadians(vFovDeg * 0.5)).toFloat().coerceAtLeast(0.05f)
+        }
+        val pointScale = cachedPointScale
 
         GLES30.glUseProgram(programId)
         GLES30.glUniformMatrix4fv(uVpLoc, 1, false, vpMatrix, 0)
@@ -214,7 +227,7 @@ out vec4 fragColor;
 void main() {
     float d = length(gl_PointCoord - vec2(0.5));
     if (d > 0.5) discard;
-    float alpha = smoothstep(0.5, 0.0, d);
+    float alpha = 1.0 - smoothstep(0.0, 0.5, d);
     fragColor = vec4(vTint, alpha);
 }
 """

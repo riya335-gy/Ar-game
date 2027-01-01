@@ -96,6 +96,7 @@ enum class DroneKind(
 
 enum class GamePhase {
     PLAYING,
+    PAUSED,
     GAME_OVER,
 }
 
@@ -133,6 +134,11 @@ data class DroneEntity(
     val maxHp: Int,
     var hp: Int,
     var pos: Vec3,
+    var px: Float = pos.x,
+    var py: Float = pos.y,
+    var pz: Float = pos.z,
+    val cosAngle: Float = kotlin.math.cos(angleRad),
+    val sinAngle: Float = kotlin.math.sin(angleRad),
     var visible: Boolean = false,
     var seen: Boolean = false,
     var ageSec: Float = 0f,
@@ -153,8 +159,12 @@ data class DroneEntity(
 )
 
 data class EnemyProjectile(
-    val startPos: Vec3,
-    var pos: Vec3,
+    val startX: Float,
+    val startY: Float,
+    val startZ: Float,
+    var px: Float,
+    var py: Float,
+    var pz: Float,
     val damage: Int,
     var progress: Float = 0f,
     var trailAccum: Float = 0f,
@@ -197,6 +207,7 @@ interface GameAudioSink {
     fun onHurt() {}
     fun onGameOver() {}
     fun onSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {}
+    fun onSpatialBuzzArrays(gains: FloatArray, pans: FloatArray) {}
 }
 
 object DroneSimulationConstants {

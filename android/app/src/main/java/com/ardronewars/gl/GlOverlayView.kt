@@ -26,6 +26,7 @@ fun GlOverlayView(
     simulation: DroneSimulation,
     particleSystem: ParticleSystem,
     verticalFovDeg: Float,
+    fovTrimDeg: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -41,6 +42,10 @@ fun GlOverlayView(
 
     LaunchedEffect(verticalFovDeg) {
         renderer.setVerticalFovDegrees(verticalFovDeg)
+    }
+
+    LaunchedEffect(fovTrimDeg) {
+        renderer.setFovTrimDegrees(fovTrimDeg)
     }
 
     val glSurfaceView = remember(context, renderer) {

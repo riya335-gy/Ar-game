@@ -1,6 +1,7 @@
 package com.ardronewars.ui
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,6 +68,7 @@ import com.ardronewars.gl.GlOverlayView
 import com.ardronewars.gl.ParticleSystem
 import com.ardronewars.sensor.OrientationTracker
 import com.ardronewars.sensor.SensorStatus
+import com.ardronewars.settings.GameSettings
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.PI
@@ -83,15 +85,20 @@ fun GameScreen(
     orientationTracker: OrientationTracker,
     soundEngine: SoundEngine,
     haptics: Haptics,
+    settings: GameSettings,
+    settingsOpen: Boolean,
     onRetryPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleSound: () -> Unit,
+    onGoHome: () -> Unit,
 ) {
     if (!supportsGlEs3) {
         StatusCardScreen(
             title = "OpenGL ES 3.0 Required",
             body = "This device does not report OpenGL ES 3.0 support, which is required to render the 3D drone scene.",
-            primaryLabel = null,
-            onPrimaryClick = null,
+            primaryLabel = "Home",
+            onPrimaryClick = onGoHome,
             secondaryLabel = null,
             onSecondaryClick = null,
         )
@@ -104,12 +111,12 @@ fun GameScreen(
             body = if (permanentlyDenied) {
                 "Camera access is permanently denied. Open App Settings, tap Permissions, allow Camera, then return here."
             } else {
-                "AR Drone Wars renders world-locked 3D drones and your weapon directly over the back camera. Grant Camera access to play Phase 3."
+                "AR Drone Wars renders world-locked 3D drones and your weapon directly over the back camera. Grant Camera access to play."
             },
             primaryLabel = "Retry",
             onPrimaryClick = onRetryPermission,
-            secondaryLabel = if (permanentlyDenied) "Open App Settings" else null,
-            onSecondaryClick = if (permanentlyDenied) onOpenSettings else null,
+            secondaryLabel = if (permanentlyDenied) "Open App Settings" else "Home",
+            onSecondaryClick = if (permanentlyDenied) onOpenAppSettings else onGoHome,
         )
         return
     }
@@ -132,24 +139,40 @@ fun GameScreen(
             override fun onSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {
                 soundEngine.updateSpatialBuzz(gainByKind)
             }
+            override fun onSpatialBuzzArrays(gains: FloatArray, pans: FloatArray) {
+                soundEngine.updateSpatialBuzzArrays(gains, pans)
+            }
         }
     }
 
     val particleSystem = remember { ParticleSystem() }
     val simulation = remember(particleSystem, audioSink) { DroneSimulation(particleSystem, audioSink) }
-    var muted by remember(soundEngine) { mutableStateOf(soundEngine.isMuted()) }
 
     var fovInfo by remember { mutableStateOf(CameraFovInfo.UNINITIALIZED) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var sensorStatus by remember { mutableStateOf(orientationTracker.snapshot.status) }
     var hud by remember { mutableStateOf(GameHudState()) }
 
-    // Poll simulation HUD snapshot at ~25 Hz without affecting the OpenGL render thread.
+    // Poll simulation HUD snapshot at 20 Hz without affecting the OpenGL render thread.
     LaunchedEffect(orientationTracker, simulation) {
         while (true) {
             sensorStatus = orientationTracker.snapshot.status
             hud = simulation.hudState
-            delay(40L)
+            delay(50L)
+        }
+    }
+
+    // Silence drone buzz when paused or game over.
+    LaunchedEffect(hud.phase, soundEngine) {
+        soundEngine.setBuzzMuted(hud.phase != GamePhase.PLAYING)
+    }
+
+    // Hardware back button toggles pause or returns Home from Game Over.
+    BackHandler(enabled = !settingsOpen) {
+        when (hud.phase) {
+            GamePhase.PLAYING -> simulation.setPaused(true)
+            GamePhase.PAUSED -> simulation.setPaused(false)
+            GamePhase.GAME_OVER -> onGoHome()
         }
     }
 
@@ -168,6 +191,7 @@ fun GameScreen(
             simulation = simulation,
             particleSystem = particleSystem,
             verticalFovDeg = fovInfo.verticalFovDeg,
+            fovTrimDeg = settings.fovTrimDeg,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -235,16 +259,34 @@ fun GameScreen(
                 )
             }
 
-            // Top-left: Ammo + Reload state
-            AmmoPanel(
-                hud = hud,
+            // Top-left: Ammo + Pause button
+            Row(
                 modifier = Modifier.align(Alignment.TopStart),
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                AmmoPanel(hud = hud)
+                if (hud.phase == GamePhase.PLAYING) {
+                    OutlinedButton(
+                        onClick = { simulation.setPaused(true) },
+                        border = BorderStroke(1.dp, TacticalBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = TacticalPanel,
+                            contentColor = TacticalText,
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Text("Pause", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+            }
 
             // Top-center: Wave / Score / Kills / Sector status
             TopStatusStrip(
                 hud = hud,
                 fov = fovInfo,
+                fovTrimDeg = settings.fovTrimDeg,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
@@ -268,8 +310,9 @@ fun GameScreen(
                 )
             }
 
-            // Bottom-left: Reload + Recenter + tracking note
+            // Bottom-left: Reload (scaled) + Recenter + Sound toggle
             if (hud.phase == GamePhase.PLAYING) {
+                val reloadScale = settings.reloadButtonScale
                 Row(
                     modifier = Modifier.align(Alignment.BottomStart),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -286,12 +329,14 @@ fun GameScreen(
                             disabledContentColor = TacticalMuted.copy(alpha = 0.6f),
                         ),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(48.dp),
+                        modifier = Modifier
+                            .height((48f * reloadScale).dp)
+                            .widthIn(min = (92f * reloadScale).dp),
                     ) {
                         Text(
                             text = if (hud.reloading) "Reloading..." else "Reload",
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            fontSize = (13f + reloadScale * 1.5f).sp,
                         )
                     }
 
@@ -314,28 +359,24 @@ fun GameScreen(
                     }
 
                     OutlinedButton(
-                        onClick = {
-                            val next = !muted
-                            muted = next
-                            soundEngine.setMuted(next)
-                        },
-                        border = BorderStroke(1.dp, if (muted) TacticalDanger else TacticalBorder),
+                        onClick = onToggleSound,
+                        border = BorderStroke(1.dp, if (!settings.soundEnabled) TacticalDanger else TacticalBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = TacticalPanel,
-                            contentColor = if (muted) Color(0xFFFF8F85) else TacticalText,
+                            contentColor = if (!settings.soundEnabled) Color(0xFFFF8F85) else TacticalText,
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.height(48.dp),
                     ) {
                         Text(
-                            text = if (muted) "Sound off" else "Sound on",
+                            text = if (settings.soundEnabled) "Sound on" else "Sound off",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
                         )
                     }
                 }
 
-                // Bottom-right: Multi-touch safe Scope + Fire buttons (allows firing while scoped)
+                // Bottom-right: Multi-touch safe Scope + Fire buttons (scales from Settings)
                 Row(
                     modifier = Modifier.align(Alignment.BottomEnd),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -344,11 +385,13 @@ fun GameScreen(
                     ScopeButton(
                         enabled = sensorStatus is SensorStatus.Active,
                         isScoped = hud.scoped,
+                        buttonScale = settings.scopeButtonScale,
                         getCurrentlyScoped = { simulation.isScoped() },
                         onSetScoped = { simulation.setScoped(it) },
                     )
                     FireButton(
                         enabled = sensorStatus is SensorStatus.Active,
+                        buttonScale = settings.fireButtonScale,
                         onFireDown = { simulation.setFireHeld(true) },
                         onFireUp = { simulation.setFireHeld(false) },
                     )
@@ -371,7 +414,85 @@ fun GameScreen(
             }
         }
 
-        // Layer 6: Game Over overlay with Restart (full menus arrive in Phase 4)
+        // Layer 6: Pause overlay (Resume, Restart, Settings, Home)
+        if (hud.phase == GamePhase.PAUSED && !settingsOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xC80B0E12)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .background(TacticalPanel, RoundedCornerShape(12.dp))
+                        .border(1.dp, TacticalBorder, RoundedCornerShape(12.dp))
+                        .padding(26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Paused",
+                        color = TacticalText,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Wave ${hud.wave} · Score ${hud.score} · Kills ${hud.kills}",
+                        color = TacticalMuted,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Button(
+                        onClick = { simulation.setPaused(false) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TacticalAmber,
+                            contentColor = Color(0xFF1A1205),
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text("Resume", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { simulation.requestRestart() },
+                            border = BorderStroke(1.dp, TacticalBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalText),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f).height(46.dp),
+                        ) {
+                            Text("Restart", fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSettings,
+                            border = BorderStroke(1.dp, TacticalBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalText),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f).height(46.dp),
+                        ) {
+                            Text("Settings", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onGoHome,
+                        border = BorderStroke(1.dp, TacticalBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalMuted),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                    ) {
+                        Text("Home", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // Layer 7: Game Over overlay (Restart, Home)
         if (hud.phase == GamePhase.GAME_OVER) {
             Box(
                 modifier = Modifier
@@ -402,16 +523,29 @@ fun GameScreen(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Button(
-                        onClick = { simulation.requestRestart() },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TacticalAmber,
-                            contentColor = Color(0xFF1A1205),
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(48.dp).width(180.dp),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Restart", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Button(
+                            onClick = { simulation.requestRestart() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TacticalAmber,
+                                contentColor = Color(0xFF1A1205),
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(48.dp).width(150.dp),
+                        ) {
+                            Text("Restart", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onGoHome,
+                            border = BorderStroke(1.dp, TacticalBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalText),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(48.dp).width(130.dp),
+                        ) {
+                            Text("Home", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        }
                     }
                 }
             }
@@ -466,6 +600,7 @@ private fun AmmoPanel(
 private fun TopStatusStrip(
     hud: GameHudState,
     fov: CameraFovInfo,
+    fovTrimDeg: Float,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -489,7 +624,7 @@ private fun TopStatusStrip(
                 hud.viewSector + 1,
                 hud.visibleCount,
                 hud.aliveCount,
-                fov.verticalFovDeg,
+                (fov.verticalFovDeg + fovTrimDeg).coerceIn(15f, 150f),
             ),
             color = TacticalMuted,
             fontSize = 10.sp,
@@ -547,6 +682,7 @@ private fun HpPanel(
 @Composable
 private fun FireButton(
     enabled: Boolean,
+    buttonScale: Float,
     onFireDown: () -> Unit,
     onFireUp: () -> Unit,
     modifier: Modifier = Modifier,
@@ -556,7 +692,7 @@ private fun FireButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(96.dp)
+            .size((96f * buttonScale).dp)
             .alpha(if (enabled) 1f else 0.4f)
             .clip(CircleShape)
             .background(if (pressed) Color(0xFFE03A24) else Color(0xCCC6331F))
@@ -580,7 +716,7 @@ private fun FireButton(
             text = "FIRE",
             color = TacticalText,
             fontWeight = FontWeight.Bold,
-            fontSize = 19.sp,
+            fontSize = (18f * buttonScale.coerceIn(0.75f, 1.45f)).sp,
             letterSpacing = 1.sp,
         )
     }
@@ -590,6 +726,7 @@ private fun FireButton(
 private fun ScopeButton(
     enabled: Boolean,
     isScoped: Boolean,
+    buttonScale: Float,
     getCurrentlyScoped: () -> Boolean,
     onSetScoped: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -599,7 +736,7 @@ private fun ScopeButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(78.dp)
+            .size((78f * buttonScale).dp)
             .alpha(if (enabled) 1f else 0.4f)
             .clip(CircleShape)
             .background(

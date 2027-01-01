@@ -118,6 +118,38 @@ const PHASE_CHECKLISTS: Record<
         'Feel short vibration on shooting and stronger pulse on damage. Tap Sound off in the bottom-left bar to confirm all audio effects and loops mute cleanly.',
     },
   ],
+  'phase4-5': [
+    {
+      id: 'home_desert',
+      title: 'Animated desert Home screen & preview',
+      detail:
+        'Launch fresh and confirm the sunlit desert sky, undulating dunes, hovering 3D drone, and floating Desert Eagle render smoothly before camera permission is requested.',
+    },
+    {
+      id: 'settings_persist',
+      title: 'Saved Settings persistence',
+      detail:
+        'Adjust Sound, Volume, Fire/Scope/Reload button sizes (0.7×–1.6×), and FOV trim (-15° to +15°). Close and reopen the app to verify every preference persists.',
+    },
+    {
+      id: 'pause_back',
+      title: 'Pause menu & Back button flow',
+      detail:
+        'Tap Pause or press hardware Back during play: confirm drones, particles, shots, and drone buzz freeze. Verify Resume, Restart, Settings, and Home all work cleanly.',
+    },
+    {
+      id: 'gameover_nav',
+      title: 'Game Over & Home navigation',
+      detail:
+        'Let HP reach 0 and confirm Drone Swarm Won shows wave/score/kills plus working Restart and Home buttons.',
+    },
+    {
+      id: 'perf_60fps',
+      title: '60 fps stability & multi-touch',
+      detail:
+        'Play Waves 1–3 including Boss and explosions while firing scoped. Verify smooth frame pacing, zero audio stutter, and responsive scaled touch buttons.',
+    },
+  ],
 };
 
 const ROADMAP = [
@@ -144,17 +176,17 @@ const ROADMAP = [
   },
   {
     phase: 'Phase 4',
-    key: null as BuildPhase | null,
-    status: 'Pending',
+    key: 'phase4-5' as BuildPhase | null,
+    status: 'Included in Phase 4–5',
     scope:
-      'Animated desert home screen with drone/gun preview, Pause menu, and persistent Settings (volume, sound toggle, button scales 0.7–1.6, FOV trim).',
+      'Animated desert OpenGL Home screen with drone/gun preview, Pause menu (Resume/Restart/Settings/Home), Game Over navigation, Back button handling, and persistent Settings (volume, sound, button sizes 0.7–1.6×, FOV trim).',
   },
   {
     phase: 'Phase 5',
-    key: null as BuildPhase | null,
-    status: 'Pending',
+    key: 'phase4-5' as BuildPhase | null,
+    status: 'Included in Phase 4–5',
     scope:
-      'Allocation-free render loop profiling, shader/draw-call batching, thermal stability, and 60 fps target tuning across mid-range Android hardware.',
+      'Zero-allocation hot simulation loop, quaternion rotateInto helpers, AudioTrack Binder IPC deadband, particle early-out, cached FOV trig, texture bind cache, and throttled HUD snapshots targeting 60 fps.',
   },
 ];
 
@@ -176,10 +208,10 @@ function formatBytes(bytes: number): string {
 }
 
 export default function App() {
-  const [selectedPhase, setSelectedPhase] = useState<BuildPhase>('phase3');
+  const [selectedPhase, setSelectedPhase] = useState<BuildPhase>('phase4-5');
   const [activeTab, setActiveTab] = useState<ViewTab>('files');
   const [selectedPath, setSelectedPath] = useState<string>(
-    'app/src/main/java/com/ardronewars/gl/WeaponRenderer.kt',
+    'app/src/main/java/com/ardronewars/gl/HomePreviewRenderer.kt',
   );
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -216,7 +248,9 @@ export default function App() {
         ? 'WorldCubeRenderer.kt'
         : phase === 'phase2'
           ? 'DroneSimulation.kt'
-          : 'WeaponRenderer.kt';
+          : phase === 'phase3'
+            ? 'WeaponRenderer.kt'
+            : 'HomePreviewRenderer.kt';
     const preferred = nextFiles.find((f) => f.fileName === preferredName);
     setSelectedPath(preferred?.path ?? nextFiles[0]?.path ?? '');
   }
@@ -250,7 +284,13 @@ export default function App() {
 
   const completedChecks = checklist.filter((c) => checkedIds[c.id]).length;
   const phaseLabel =
-    selectedPhase === 'phase1' ? 'Phase 1' : selectedPhase === 'phase2' ? 'Phase 2' : 'Phase 3';
+    selectedPhase === 'phase1'
+      ? 'Phase 1'
+      : selectedPhase === 'phase2'
+        ? 'Phase 2'
+        : selectedPhase === 'phase3'
+          ? 'Phase 3'
+          : 'Phase 4–5';
   const folderName = getPhaseFolderName(selectedPhase);
 
   return (
@@ -319,10 +359,12 @@ export default function App() {
                   ? ' (Camera, Sensors & World-Locked Cube)'
                   : selectedPhase === 'phase2'
                     ? ' (Drones, Sectors & Shooting)'
-                    : ' (Desert Eagle, Scope, FX & Audio)'}
+                    : selectedPhase === 'phase3'
+                      ? ' (Desert Eagle, Scope, FX & Audio)'
+                      : ' (Desert Home, Menus, Settings & 60 fps)'}
               </h1>
               <div className="inline-flex items-center gap-1 p-1 bg-[#18202a] rounded-md border border-[#24303e]">
-                {(['phase1', 'phase2', 'phase3'] as BuildPhase[]).map((phase) => (
+                {(['phase1', 'phase2', 'phase3', 'phase4-5'] as BuildPhase[]).map((phase) => (
                   <button
                     key={phase}
                     type="button"
@@ -333,7 +375,13 @@ export default function App() {
                         : 'text-[#9aa6b5] hover:text-[#f3f6fa]'
                     }`}
                   >
-                    {phase === 'phase1' ? 'Phase 1' : phase === 'phase2' ? 'Phase 2' : 'Phase 3'}
+                    {phase === 'phase1'
+                      ? 'Phase 1'
+                      : phase === 'phase2'
+                        ? 'Phase 2'
+                        : phase === 'phase3'
+                          ? 'Phase 3'
+                          : 'Phase 4–5'}
                   </button>
                 ))}
               </div>
@@ -351,9 +399,9 @@ export default function App() {
           </div>
 
           <p className="text-sm text-[#9aa6b5] max-w-4xl leading-relaxed">
-            Phase 1, Phase 2, and Phase 3 standalone Android Studio projects are ready (zero XML
-            layouts, zero Java, zero WebView/NDK, offline). Select a phase above and click Download
-            ZIP to build and test on your phone.
+            All phases (1 through 5) are complete and available as standalone Android Studio
+            projects (zero XML layouts, zero Java, zero WebView/NDK, offline). Select a milestone
+            above and click Download ZIP to build and test on your phone.
           </p>
           {downloadError && (
             <p className="text-xs text-[#f87171]">Export failed: {downloadError}</p>
@@ -528,7 +576,7 @@ export default function App() {
           <div className="max-w-3xl w-full mx-auto px-6 py-10">
             <h2 className="text-xl font-semibold text-[#f3f6fa] pb-2">Build Phases</h2>
             <p className="text-sm text-[#8d99a8] pb-6 border-b border-[#1d242e]">
-              Download Phase 1, Phase 2, or Phase 3 directly using the buttons below.
+              All five phases are complete. Download any standalone milestone ZIP directly below.
             </p>
 
             <div className="divide-y divide-[#1d242e]">

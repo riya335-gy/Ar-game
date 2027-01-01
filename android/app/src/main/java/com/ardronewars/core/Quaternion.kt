@@ -53,6 +53,28 @@ data class Quaternion(
         )
     }
 
+    /** Zero-allocation vector rotation into a 3-element float array. */
+    fun rotateInto(vx: Float, vy: Float, vz: Float, out: FloatArray) {
+        val qx = x; val qy = y; val qz = z; val qw = w
+        val tx = 2f * (qy * vz - qz * vy)
+        val ty = 2f * (qz * vx - qx * vz)
+        val tz = 2f * (qx * vy - qy * vx)
+        out[0] = vx + qw * tx + (qy * tz - qz * ty)
+        out[1] = vy + qw * ty + (qz * tx - qx * tz)
+        out[2] = vz + qw * tz + (qx * ty - qy * tx)
+    }
+
+    /** Zero-allocation inverse rotation (by conjugate) into a 3-element float array. */
+    fun conjugateRotateInto(vx: Float, vy: Float, vz: Float, out: FloatArray) {
+        val qx = -x; val qy = -y; val qz = -z; val qw = w
+        val tx = 2f * (qy * vz - qz * vy)
+        val ty = 2f * (qz * vx - qx * vz)
+        val tz = 2f * (qx * vy - qy * vx)
+        out[0] = vx + qw * tx + (qy * tz - qz * ty)
+        out[1] = vy + qw * ty + (qz * tx - qx * tz)
+        out[2] = vz + qw * tz + (qx * ty - qy * tx)
+    }
+
     /**
      * Writes a column-major 4x4 OpenGL rotation matrix equivalent to this unit quaternion.
      */

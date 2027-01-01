@@ -5,6 +5,7 @@ import android.opengl.Matrix
 import com.ardronewars.core.Vec3
 import kotlin.math.acos
 import kotlin.math.exp
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 import kotlin.random.Random
@@ -73,6 +74,7 @@ class WeaponRenderer(
     private val mvpMatrix = FloatArray(16)
     private val weaponProj = FloatArray(16)
     private val muzzleWorldCam = FloatArray(3)
+    private val boundTex = IntArray(4) { -1 }
 
     fun initGl() {
         pbrProgramId = ShaderUtils.buildProgram(PBR_VERT, PBR_FRAG)
@@ -134,6 +136,7 @@ class WeaponRenderer(
         cylinderMesh = MeshLibrary.createCylinderUv(1f, 1f, segments = 12)
         discMesh = MeshLibrary.createDiscUv(1f, segments = 22)
         spriteQuad = MeshLibrary.createUnitQuadUv()
+        boundTex.fill(-1)
     }
 
     fun onShotFired() {
@@ -200,6 +203,7 @@ class WeaponRenderer(
 
         // Always draw flying brass shells even right after toggling scope.
         GLES30.glUseProgram(pbrProgramId)
+        boundTex.fill(-1)
         bindTexture(0, uAlbedoTexLoc, textures.grimeTexId)
         bindTexture(1, uRoughTexLoc, textures.brushedRoughTexId)
         bindTexture(2, uNormalTexLoc, textures.metalNormalTexId)
@@ -216,8 +220,8 @@ class WeaponRenderer(
             val s = shells[i]
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, s.x, s.y, s.z)
-            Matrix.rotateM(modelMatrix, 0, Math.toDegrees(s.rotX.toDouble()).toFloat(), 1f, 0f, 0f)
-            Matrix.rotateM(modelMatrix, 0, Math.toDegrees(s.rotZ.toDouble()).toFloat(), 0f, 0f, 1f)
+            Matrix.rotateM(modelMatrix, 0, s.rotX * RAD_TO_DEG, 1f, 0f, 0f)
+            Matrix.rotateM(modelMatrix, 0, s.rotZ * RAD_TO_DEG, 0f, 0f, 1f)
             Matrix.scaleM(modelMatrix, 0, 0.0085f, 0.036f, 0.0085f)
             drawPbr(cylinderMesh, modelMatrix, 0.85f, 0.65f, 0.24f, 1.0f, 0.28f, 0f, 0f, 0f, 0.35f, 1f)
         }
@@ -225,7 +229,7 @@ class WeaponRenderer(
         if (scoped) return
 
         // Compensate weapon scale to remain framed consistently across varied phone camera FOVs.
-        val k = (tan(Math.toRadians(camFovDeg * 0.5)).toFloat() / 0.5206f).coerceIn(0.65f, 1.6f)
+        val k = (tan((camFovDeg * 0.5f) * DEG_TO_RAD) / 0.5206f).coerceIn(0.65f, 1.6f)
         val reloadDrop = if (reloading) 0.095f else 0f
         val reloadRollDeg = if (reloading) 38f else 0f
         val kickPitchDeg = Math.toDegrees((recoil * 0.55f).toDouble()).toFloat()
@@ -244,13 +248,7 @@ class WeaponRenderer(
 
         // Slide assembly (blows back on every shot!)
         val slideBlowback = recoil * 0.070f
-        System.arraycopy(gunRoot, 0, slideRoot, 0, 16)
-        Matrix.translateM(slideRoot, 0, 0f, 0f, slideBlowback)
-
-        // Brushed steel slide
-        bindTexture(1, uRoughTexLoc, textures.brushedRoughTexId)
-        bindTexture(2, uNormalTexLoc, textures.metalNormalTexId)
-        drawPbr(slideMesh, slideRoot, 0.82f, 0.84f, 0.86f, 0.96f, 0.38f, 0f, 0f, 0f, 0.65f, 1f)
+        drawGunGeometry(slideBlowback = slideBlowback)
 
         // Slide serrations (5 dark ribs on rear slide)
         for (i in 0 until 5) {
@@ -373,9 +371,117 @@ class WeaponRenderer(
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textures.muzzleGlowTexId)
             GLES30.glUniform1i(uSpriteTexLoc, 0)
+            boundTex[0] = textures.muzzleGlowTexId
             spriteQuad.draw()
             GLES30.glDepthMask(true)
         }
+        GLES30.glDisable(GLES30.GL_BLEND)
+    }
+
+    /** Renders the Desert Eagle floating softly in the right foreground for the animated Home screen. */
+    fun drawPreviewGun(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        timeSec: Float,
+        camFovDeg: Float = 52f,
+    ) {
+        GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
+        val aspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
+        Matrix.perspectiveM(weaponProj, 0, camFovDeg, aspect, 0.04f, 10f)
+
+        GLES30.glUseProgram(pbrProgramId)
+        boundTex.fill(-1)
+        bindTexture(0, uAlbedoTexLoc, textures.grimeTexId)
+        bindTexture(1, uRoughTexLoc, textures.brushedRoughTexId)
+        bindTexture(2, uNormalTexLoc, textures.metalNormalTexId)
+        bindTexture(3, uSkyTexLoc, textures.skyEnvTexId)
+        GLES30.glUniform3f(uMuzzleLightPosLoc, 0.25f, 0.1f, -0.8f)
+        GLES30.glUniform1f(uMuzzleIntensityLoc, 0f)
+
+        Matrix.setIdentityM(gunRoot, 0)
+        Matrix.translateM(
+            gunRoot, 0,
+            0.29f,
+            -0.09f + sin(timeSec * 1.4f) * 0.018f,
+            -0.56f,
+        )
+        Matrix.rotateM(gunRoot, 0, -52f + sin(timeSec * 0.7f) * 14f, 0f, 1f, 0f)
+        Matrix.rotateM(gunRoot, 0, 5f + sin(timeSec * 1.1f) * 3f, 1f, 0f, 0f)
+        Matrix.scaleM(gunRoot, 0, 1.12f, 1.12f, 1.12f)
+
+        drawGunGeometry(slideBlowback = 0f)
+        drawGunBodyAndSight()
+    }
+
+    private fun drawGunGeometry(slideBlowback: Float) {
+        System.arraycopy(gunRoot, 0, slideRoot, 0, 16)
+        Matrix.translateM(slideRoot, 0, 0f, 0f, slideBlowback)
+        bindTexture(1, uRoughTexLoc, textures.brushedRoughTexId)
+        bindTexture(2, uNormalTexLoc, textures.metalNormalTexId)
+        drawPbr(slideMesh, slideRoot, 0.82f, 0.84f, 0.86f, 0.96f, 0.38f, 0f, 0f, 0f, 0.65f, 1f)
+    }
+
+    private fun drawGunBodyAndSight() {
+        for (i in 0 until 5) {
+            Matrix.setIdentityM(partLocal, 0)
+            Matrix.translateM(partLocal, 0, 0f, 0.045f, 0.05f + i * 0.012f)
+            Matrix.scaleM(partLocal, 0, 0.068f, 0.048f, 0.005f)
+            Matrix.multiplyMM(modelMatrix, 0, slideRoot, 0, partLocal, 0)
+            drawPbr(boxMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.4f, 1f)
+        }
+        drawPbr(frameMesh, gunRoot, 0.80f, 0.82f, 0.85f, 0.94f, 0.42f, 0f, 0f, 0f, 0.60f, 1f)
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, 0.045f, -0.302f)
+        Matrix.rotateM(partLocal, 0, 90f, 1f, 0f, 0f)
+        Matrix.scaleM(partLocal, 0, 0.015f, 0.020f, 0.015f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(cylinderMesh, modelMatrix, 0.12f, 0.13f, 0.15f, 0.82f, 0.62f, 0f, 0f, 0f, 0.4f, 1f)
+
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, -0.050f, -0.045f)
+        Matrix.rotateM(partLocal, 0, 90f, 0f, 1f, 0f)
+        Matrix.scaleM(partLocal, 0, 0.033f, 0.033f, 0.030f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(torusMesh, modelMatrix, 0.78f, 0.80f, 0.83f, 0.92f, 0.42f, 0f, 0f, 0f, 0.45f, 1f)
+
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, -0.045f, -0.040f)
+        Matrix.scaleM(partLocal, 0, 0.008f, 0.040f, 0.008f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(boxMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.35f, 1f)
+
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, 0.099f, 0f)
+        Matrix.scaleM(partLocal, 0, 0.024f, 0.022f, 0.052f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(cylinderMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.55f, 1f)
+
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, 0.133f, 0f)
+        Matrix.scaleM(partLocal, 0, 0.030f, 0.030f, 0.088f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(torusMesh, modelMatrix, 0.14f, 0.15f, 0.18f, 0.88f, 0.48f, 0f, 0f, 0f, 0.45f, 1f)
+
+        bindTexture(2, uNormalTexLoc, textures.knurlNormalTexId)
+        drawPbr(gripMesh, gunRoot, 0.11f, 0.11f, 0.12f, 0.0f, 0.92f, 0f, 0f, 0f, 0.85f, 1f)
+
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, 0.132f, 0f)
+        Matrix.scaleM(partLocal, 0, 0.0029f, 0.0029f, 0.0029f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(sphereMesh, modelMatrix, 1f, 0.12f, 0.06f, 0f, 0.1f, 2.5f, 0.2f, 0.1f, 0f, 1f)
+
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+        Matrix.setIdentityM(partLocal, 0)
+        Matrix.translateM(partLocal, 0, 0f, 0.133f, 0f)
+        Matrix.scaleM(partLocal, 0, 0.027f, 0.027f, 1f)
+        Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
+        drawPbr(discMesh, modelMatrix, 0.40f, 0.80f, 1.0f, 0f, 0.1f, 0.2f, 0.45f, 0.65f, 0f, 0.16f)
+        GLES30.glEnable(GLES30.GL_CULL_FACE)
+        GLES30.glDepthMask(true)
         GLES30.glDisable(GLES30.GL_BLEND)
     }
 
@@ -441,12 +547,16 @@ class WeaponRenderer(
     }
 
     private fun bindTexture(unit: Int, uniformLoc: Int, texId: Int) {
+        if (boundTex[unit] == texId) return
+        boundTex[unit] = texId
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
         GLES30.glUniform1i(uniformLoc, unit)
     }
 
     companion object {
+        private const val RAD_TO_DEG = 57.29578f
+        private const val DEG_TO_RAD = 0.017453292f
         private const val PBR_VERT = """#version 300 es
 precision highp float;
 

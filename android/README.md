@@ -1,35 +1,43 @@
-# AR Drone Wars — Phase 3 (Native Android)
+# AR Drone Wars — Phases 4 & 5 Final (Native Android)
 
-This is the standalone **Phase 3** native Android project for **AR Drone Wars**, adding the 3D right hand and PBR Desert Eagle with red dot sight, recoil/slide blowback/muzzle flash/shell casings, synchronized 2.5× scope zoom with machined metal ring, vibration feedback, and 100% procedural offline audio (`AudioTrack`) on top of Phases 1 and 2.
+This is the complete standalone **AR Drone Wars** native Android project including **Phase 1** (camera, sensors, world-locked cube), **Phase 2** (drones, sectors, shooting), **Phase 3** (3D right hand + PBR Desert Eagle, red dot sight, 2.5× synchronized scope, FX, procedural audio, haptics), **Phase 4** (animated desert Home screen, Pause menu, Game Over screen, saved Settings), and **Phase 5** (60 fps zero-allocation render and audio optimizations).
 
-## What is included in Phase 3
-- **All of Phases 1 & 2**: Kotlin + Jetpack Compose, single module (`:app`), single activity (`MainActivity.kt`), CameraX full-screen back camera preview, exact Camera2/CameraX FOV matching, `Sensor.TYPE_GAME_ROTATION_VECTOR` quaternion aiming with display rotation remap, strict gyroscope check, camera permission/Retry/App Settings UI, 6 sectors (3–4 drones each), 3 depth tiers (`4.5 m`, `8 m`, `13 m`), Normal/Guard/Hexa/Boss drones, warp-in/smoke/particle explosions, turn-based 2 s enemy fire with 0.7 s telegraph, ray-hit shooting, hit marker, floating damage numbers, offline (`minSdk 24`), zero XML layouts, zero Java, zero WebView/NDK, zero `INTERNET` permission.
-- **3D Right Hand & PBR Desert Eagle (`WeaponRenderer.kt` + `ProceduralTextures.kt`)**:
-  - Extruded slide, lower frame, knurled grip, 5 slide serrations, dark recessed barrel bore, trigger guard, trigger, red dot mount, outer shroud, translucent cyan lens, glowing red dot, wrapped right hand + fingers + thumb + forearm + olive tactical sleeve.
-  - Procedural 128×128 grime/noise, brushed steel roughness, height-derived metal normal map, diamond knurled grip normal map, skin/cloth noise, 64×64 desert sky reflection strip (IBL), and radial muzzle flash starburst texture.
-  - GGX-inspired PBR shader with tangent-less `dFdx`/`dFdy` normal perturbation and live orange muzzle flash point light.
-  - Recoil kicks only the gun (never the world), blows back the slide, flashes the muzzle light/sprite, and ejects tumbling brass shell casings. Reloading drops and tilts the gun.
-- **Synchronized 2.5× Scope (`CameraPreviewLayer.kt` + `DroneWorldRenderer.kt` + `GameScreen.kt`)**:
-  - CameraX `PreviewView` scales via `graphicsLayer` in lockstep with the exact OpenGL `tan/tan` FOV ratio so real background objects and 3D drones zoom together with zero lens-switch lag.
-  - Machined concentric metal scope ring with radial knurling ticks, subtle cyan glass interior, precision crosshair lines, glowing red dot, and recoil shake. Camera imagery stays fully visible outside the ring (no black sides).
-  - Multi-touch **SCOPE** button: tap (`< 250 ms`) toggles scope on/off, hold (`>= 250 ms`) scopes only while held. Fires cleanly with **FIRE** while scoped (zero spread when scoped).
-- **Procedural Audio & Haptics (`SoundEngine.kt` + `Haptics.kt`)**:
-  - Synthesized entirely in code using `AudioTrack` (`22050 Hz` PCM 16-bit): gunshot (3-voice pool), 3-stage reload (mag out `0 ms`, mag in `350 ms`, rack `600 ms`), empty click, scope in/out, hit chime, drone fire, explosion (2-voice pool), game over, seamless ambient desert wind loop, and 4 looping stereo spatial drone buzz tracks (`Normal` `180 Hz`, `Guard` `240 Hz`, `Hexa` `130 Hz`, `Boss` `90 Hz`).
-  - Compact **Sound on / Sound off** toggle in the bottom-left HUD bar.
-  - API 24–35 safe vibration on gunshots (`35 ms`) and player damage (`90 ms`).
+## What is included in Phases 4 & 5
+- **Animated Desert Home Screen (`HomeScreen.kt` + `HomePreviewRenderer.kt`)**:
+  - Full-screen pure Kotlin OpenGL ES 3.0 sunlit desert sky dome, procedural undulating dunes with horizon haze, hovering animated 3D drone (spinning rotors, blinking nav lights, pulsing eye), and floating PBR Desert Eagle preview.
+  - **Play**, **Settings**, and **Sound on / Sound off** controls. Camera permission is requested only when entering gameplay.
+- **Pause & Game Over Menus (`GameScreen.kt`)**:
+  - **HUD**: ammo left, Pause button, wave/score/kills/sector readout, HP right, scaled Reload, Recenter, Sound toggle, scaled Scope, and scaled Fire buttons.
+  - **Pause**: freezes simulation, particles, weapon animations, and drone buzz; offers **Resume**, **Restart**, **Settings**, and **Home**.
+  - **Game Over**: wave/score/kills summary with **Restart** and **Home**.
+  - Hardware Back button pauses/resumes during gameplay and closes Settings cleanly.
+- **Saved Settings (`GameSettings.kt` + `SettingsOverlay.kt`)**:
+  - Stored offline via `SharedPreferences` and accessible from both Home and Pause:
+    - **Sound** on/off
+    - **Volume** (`0% – 100%`)
+    - **Fire button size** (`0.7× – 1.6×`)
+    - **Scope button size** (`0.7× – 1.6×`)
+    - **Reload button size** (`0.7× – 1.6×`)
+    - **Field-of-view trim** (`-15° – +15°`, applied live to virtual FOV)
+    - **Reset defaults** button.
+- **Phase 5 Performance Optimizations (60 fps target)**:
+  - **Zero-allocation hot simulation loop (`DroneSimulation.kt` + `Quaternion.kt`)**: scalar `px/py/pz` coordinates, cached `cos/sin` per drone, pre-allocated `readyShooters` list and vector scratch arrays, `rotateInto` / `conjugateRotateInto` quaternion helpers, and dirty-checked 20 Hz HUD snapshot throttling to minimize Jetpack Compose recompositions.
+  - **Audio IPC deadband (`SoundEngine.kt`)**: zero-allocation `updateSpatialBuzzArrays` plus `0.015` stereo gain change threshold to skip redundant `AudioTrack.setStereoVolume()` Binder calls.
+  - **Renderer & Particle optimizations (`DroneWorldRenderer.kt`, `WeaponRenderer.kt`, `ParticleSystem.kt`)**: `aliveHint` early-out when no particles are active, cached FOV trigonometry (`tan`/`atan`/`pointScale`), texture unit binding cache (`boundTex`) to avoid redundant `glBindTexture`, float `RAD_TO_DEG` multipliers, and skipped cull-state toggles when zero drones are visible.
 
-## Deferred to later phases
-- **Phase 4**: Animated desert home screen with drone and gun preview, Pause menu, and saved Settings (volume, sound, button scale `0.7–1.6`, FOV trim).
-- **Phase 5**: Performance & 60 fps optimization.
+## Hard rules maintained
+- **Kotlin + Jetpack Compose**, single activity (`MainActivity.kt`), single module (`:app`).
+- **OpenGL ES 3.0** in Kotlin (`GLSurfaceView` over CameraX `PreviewView`).
+- **Zero** WebView, HTML, JavaScript, web-to-APK, Java, XML layouts, NDK/C++, or `INTERNET` permission (`minSdk 24`, 100% offline).
 
-## How to build & test Phase 3
+## How to build & test
 1. Open the extracted folder in **Android Studio** (Koala / Ladybug or newer with JDK 17).
 2. Let Gradle sync download AndroidX Compose and CameraX dependencies (the compiled APK runs 100% offline).
 3. Run on a real Android 7.0+ phone with a hardware gyroscope and OpenGL ES 3.0.
 
-## Phase 3 test checklist on your phone
-1. **Desert Eagle PBR & animations**: Confirm the right hand and Desert Eagle render cleanly in front of drones with metallic reflections, slide blowback, muzzle flash light/sprite, tumbling brass shell casings, reload drop/tilt, and zero world shake on recoil.
-2. **Synchronized 2.5× scope**: Confirm real camera objects and 3D drones zoom together smoothly with zero drift, the outer camera stays visible outside the machined metal ring (no black sides), and tapping **SCOPE** (`< 250 ms`) toggles while holding (`>= 250 ms`) is momentary.
-3. **Multi-touch fire while scoped**: Hold **SCOPE** with one thumb and tap/hold **FIRE** with the other to confirm simultaneous scoped shooting with recoil shake and zero spread.
-4. **Synthesized audio & spatial buzz**: Wear headphones or listen on speaker to verify gunshot, 3-stage reload, scope in/out, hit chime, drone fire, explosion, ambient wind, game over, and left/right stereo buzz tracking nearest visible drones per type.
-5. **Vibration & Sound toggle**: Verify short vibration pulses on shooting and stronger pulses on taking damage, and confirm **Sound off** silences all tracks and loops cleanly.
+## Final test checklist on your phone
+1. **Animated desert Home screen**: Verify the sky dome, dunes, hovering 3D drone, and floating Desert Eagle render smoothly before camera permission is requested; test **Sound on/off** and **Settings**.
+2. **Saved Settings persistence**: Adjust volume, Fire/Scope/Reload sizes (`0.7×–1.6×`), and FOV trim (`-15° to +15°`). Force-close and reopen the app to confirm settings persist.
+3. **Pause & Back button**: During gameplay, tap **Pause** or press Back; verify drones, particles, projectiles, and drone buzz freeze. Test **Resume**, **Restart**, **Settings** (from Pause), and **Home**.
+4. **Game Over flow**: Reach 0 HP and verify **Drone Swarm Won** offers working **Restart** and **Home** buttons.
+5. **60 fps stability**: Play through Waves 1–3 (including Boss and multi-layer explosions) and verify smooth frame pacing, zero audio stutter, and responsive multi-touch scoped firing.

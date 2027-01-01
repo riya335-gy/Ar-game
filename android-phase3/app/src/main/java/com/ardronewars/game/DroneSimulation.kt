@@ -1,0 +1,839 @@
+package com.ardronewars.game
+
+import com.ardronewars.core.Quaternion
+import com.ardronewars.core.Vec3
+import com.ardronewars.game.DroneSimulationConstants.AUTO_RELOAD_DELAY_SEC
+import com.ardronewars.game.DroneSimulationConstants.BULLET_MAX_DMG
+import com.ardronewars.game.DroneSimulationConstants.BULLET_MIN_DMG
+import com.ardronewars.game.DroneSimulationConstants.ENEMY_FIRE_INTERVAL_SEC
+import com.ardronewars.game.DroneSimulationConstants.ENEMY_SHOT_FLIGHT_SEC
+import com.ardronewars.game.DroneSimulationConstants.ENEMY_TELEGRAPH_SEC
+import com.ardronewars.game.DroneSimulationConstants.FIRE_INTERVAL_SEC
+import com.ardronewars.game.DroneSimulationConstants.HIP_FIRE_SPREAD
+import com.ardronewars.game.DroneSimulationConstants.HOVER_AMPLITUDE_M
+import com.ardronewars.game.DroneSimulationConstants.HOVER_CYCLE_SEC
+import com.ardronewars.game.DroneSimulationConstants.INITIAL_SPARE_AMMO
+import com.ardronewars.game.DroneSimulationConstants.KILL_SPARE_BONUS
+import com.ardronewars.game.DroneSimulationConstants.MAG_SIZE
+import com.ardronewars.game.DroneSimulationConstants.MAX_PLAYER_HP
+import com.ardronewars.game.DroneSimulationConstants.RELOAD_DURATION_SEC
+import com.ardronewars.game.DroneSimulationConstants.SECTOR_COUNT
+import com.ardronewars.game.DroneSimulationConstants.SECTOR_RAD
+import com.ardronewars.game.DroneSimulationConstants.SWAY_AMPLITUDE_M
+import com.ardronewars.game.DroneSimulationConstants.SWAY_CYCLE_SEC
+import com.ardronewars.game.DroneSimulationConstants.TIER_DISTANCES_M
+import com.ardronewars.game.DroneSimulationConstants.TIER_SCALES
+import com.ardronewars.game.DroneSimulationConstants.TWO_PI
+import com.ardronewars.game.DroneSimulationConstants.WAVE_SPARE_BONUS
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/**
+ * Callback implemented by the OpenGL particle system so simulation events
+ * emit GPU particles without coupling game logic to OpenGL ES calls.
+ */
+interface GameParticleSink {
+    fun emit(
+        px: Float, py: Float, pz: Float,
+        vx: Float, vy: Float, vz: Float,
+        r: Float, g: Float, b: Float,
+        size: Float, life: Float, gravity: Float,
+    )
+
+    fun burst(
+        x: Float, y: Float, z: Float,
+        r: Float, g: Float, b: Float,
+        count: Int, size: Float, life: Float,
+        spread: Float, gravity: Float,
+    )
+
+    fun clear()
+}
+
+private data class SpawnSpec(
+    val kind: DroneKind,
+    val sector: Int,
+    val angleRad: Float,
+)
+
+/**
+ * Thread-safe Phase 2 world-locked drone simulation.
+ * Advances on the GL render thread; UI actions (fire/reload/restart) communicate via
+ * volatile flags and synchronized requests.
+ */
+class DroneSimulation(
+    private val particleSink: GameParticleSink,
+    private val audioSink: GameAudioSink,
+) {
+    private val rng = Random(System.nanoTime())
+
+    // Mutable world state (owned by GL thread once stepped).
+    val drones = ArrayList<DroneEntity>(28)
+    val projectiles = ArrayList<EnemyProjectile>(16)
+
+    private val spawnQueue = ArrayDeque<SpawnSpec>()
+    private val activePopups = ArrayList<DamagePopup>(16)
+    private val popupWorldPos = HashMap<Long, Vec3>(16)
+    private val spatialBuzzMap = HashMap<DroneKind, Pair<Float, Float>>(4)
+
+    private var phase = GamePhase.PLAYING
+    private var hp = MAX_PLAYER_HP
+    private var mag = MAG_SIZE
+    private var spare = INITIAL_SPARE_AMMO
+    private var wave = 0
+    private var score = 0
+    private var kills = 0
+
+    private var reloadingSec = 0f
+    private var autoReloadDelaySec = -1f
+    private var spawnTimerSec = 0f
+    private var enemyBeatSec = ENEMY_FIRE_INTERVAL_SEC
+    private var enemyTurnIndex = 0
+    private var tierCounter = 0
+
+    private var clockSec = 0f
+    private var lastShotClockSec = -10f
+    private var hitMarkerSec = 0f
+    private var hurtFlash = 0f
+    private var bannerMsg = ""
+    private var bannerTimerSec = 0f
+    private var currentZoomRatio = 1f
+    private var currentRecoil = 0f
+
+    private var nextDroneId = 1L
+    private var nextPopupId = 1L
+    private var lastHudPublishSec = -1f
+
+    // Input flags written by Compose UI thread.
+    @Volatile private var fireHeld = false
+    @Volatile private var pendingSingleShot = false
+    @Volatile private var pendingReload = false
+    @Volatile private var pendingRestart = true // Starts Wave 1 cleanly on first valid frame.
+    @Volatile private var scoped = false
+
+    // Optional GL-thread weapon hooks set by DroneWorldRenderer.
+    @Volatile var onShotVisual: (() -> Unit)? = null
+    @Volatile var onResetVisual: (() -> Unit)? = null
+
+    // Published immutable snapshot polled by Compose HUD.
+    @Volatile var hudState: GameHudState = GameHudState()
+        private set
+
+    // Scratch float array for clip-space projections (zero per-frame allocations).
+    private val clipTmp = FloatArray(4)
+
+    fun setFireHeld(held: Boolean) {
+        if (held && !fireHeld) {
+            pendingSingleShot = true
+        }
+        fireHeld = held
+    }
+
+    fun setScoped(isScoped: Boolean) {
+        if (scoped != isScoped) {
+            scoped = isScoped
+            audioSink.onScopeChanged(isScoped)
+        }
+    }
+
+    fun isScoped(): Boolean = scoped && phase == GamePhase.PLAYING
+
+    fun isReloading(): Boolean = reloadingSec > 0f
+
+    fun requestReload() {
+        pendingReload = true
+    }
+
+    fun requestRestart() {
+        pendingRestart = true
+    }
+
+    fun updateCameraZoomTelemetry(zoomRatio: Float, recoilAmount: Float) {
+        currentZoomRatio = zoomRatio
+        currentRecoil = recoilAmount
+    }
+
+    private fun resetGame() {
+        drones.clear()
+        projectiles.clear()
+        spawnQueue.clear()
+        activePopups.clear()
+        popupWorldPos.clear()
+        particleSink.clear()
+        onResetVisual?.invoke()
+
+        phase = GamePhase.PLAYING
+        hp = MAX_PLAYER_HP
+        mag = MAG_SIZE
+        spare = INITIAL_SPARE_AMMO
+        wave = 0
+        score = 0
+        kills = 0
+        reloadingSec = 0f
+        autoReloadDelaySec = -1f
+        spawnTimerSec = 0f
+        enemyBeatSec = ENEMY_FIRE_INTERVAL_SEC
+        enemyTurnIndex = 0
+        tierCounter = 0
+        clockSec = 0f
+        lastShotClockSec = -10f
+        hitMarkerSec = 0f
+        hurtFlash = 0f
+        scoped = false
+        pendingSingleShot = false
+        pendingReload = false
+        spatialBuzzMap.clear()
+        audioSink.onSpatialBuzz(emptyMap())
+        startNextWave()
+        publishHud(viewSector = 0, arrow = null, vpMatrix = null)
+    }
+
+    private fun startNextWave() {
+        wave += 1
+        if (wave > 1) {
+            spare += WAVE_SPARE_BONUS
+        }
+        spawnQueue.clear()
+        for (sec in 0 until SECTOR_COUNT) {
+            val count = rng.nextInt(3, 5) // 3 or 4 drones per sector
+            for (i in 0 until count) {
+                val idx = spawnQueue.size
+                val frac = (i + randRange(0.20f, 0.80f)) / count
+                val angle = (sec + frac) * SECTOR_RAD
+                val kind = when {
+                    wave % 3 == 0 && idx == 0 -> DroneKind.BOSS
+                    idx % 5 == 3 -> DroneKind.HEXA
+                    wave > 1 && rng.nextFloat() < min(wave * 0.08f, 0.50f) -> DroneKind.GUARD
+                    else -> DroneKind.NORMAL
+                }
+                spawnQueue.addLast(SpawnSpec(kind = kind, sector = sec, angleRad = angle))
+            }
+        }
+        spawnTimerSec = 0.6f
+        showBanner("Wave $wave")
+    }
+
+    private fun spawnDrone(spec: SpawnSpec) {
+        val tier = tierCounter++ % TIER_DISTANCES_M.size
+        val baseRadius = TIER_DISTANCES_M[tier]
+        val kind = spec.kind
+        val effScale = kind.baseScale * TIER_SCALES[tier]
+
+        // Choose radius & elevation minimizing overlap against already-spawned drones.
+        var chosenHome = Vec3(0f, 0f, -baseRadius)
+        var chosenRadius = baseRadius
+        val minSpacing = max(1.1f, effScale * 1.45f)
+
+        for (attempt in 0 until 8) {
+            val r = baseRadius * randRange(0.92f, 1.08f) + if (attempt >= 4) (attempt - 3) * 0.55f else 0f
+            val jitterAngle = spec.angleRad + if (attempt > 0) randRange(-0.10f, 0.10f) else 0f
+            val y = r * randRange(-0.05f, 0.16f)
+            val candidate = Vec3(sin(jitterAngle) * r, y, -cos(jitterAngle) * r)
+            val overlaps = drones.any { other ->
+                val dx = other.home.x - candidate.x
+                val dy = other.home.y - candidate.y
+                val dz = other.home.z - candidate.z
+                dx * dx + dy * dy + dz * dz < minSpacing * minSpacing
+            }
+            chosenHome = candidate
+            chosenRadius = r
+            if (!overlaps) break
+        }
+
+        val maxHp = if (kind.minHp == kind.maxHp) {
+            kind.maxHp
+        } else {
+            rng.nextInt(kind.minHp, kind.maxHp + 1)
+        }
+
+        drones.add(
+            DroneEntity(
+                id = nextDroneId++,
+                kind = kind,
+                sector = spec.sector,
+                angleRad = spec.angleRad,
+                radiusMeters = chosenRadius,
+                home = chosenHome,
+                effectiveScale = effScale,
+                maxHp = maxHp,
+                hp = maxHp,
+                pos = chosenHome,
+                rotorAngle = randRange(0f, TWO_PI),
+            )
+        )
+    }
+
+    fun step(
+        dtSecRaw: Float,
+        camToWorld: Quaternion,
+        vpMatrix: FloatArray,
+        trackingActive: Boolean,
+    ) {
+        val dt = dtSecRaw.coerceIn(0f, 0.05f)
+
+        if (pendingRestart) {
+            pendingRestart = false
+            resetGame()
+        }
+
+        // Decay visual screen effects even if paused/game over.
+        hitMarkerSec = max(0f, hitMarkerSec - dt)
+        hurtFlash = max(0f, hurtFlash - dt * 1.6f)
+        if (bannerTimerSec > 0f) {
+            bannerTimerSec = max(0f, bannerTimerSec - dt)
+            if (bannerTimerSec <= 0f) bannerMsg = ""
+        }
+
+        // Update floating damage popup lifetimes.
+        var pIdx = activePopups.size - 1
+        while (pIdx >= 0) {
+            val popup = activePopups[pIdx]
+            val nextAge = popup.ageSec + dt
+            if (nextAge >= popup.maxLifeSec) {
+                activePopups.removeAt(pIdx)
+                popupWorldPos.remove(popup.id)
+            } else {
+                val wp = popupWorldPos[popup.id]
+                var sx = popup.screenNormX
+                var sy = popup.screenNormY
+                if (wp != null && projectToScreen(wp, vpMatrix, clipTmp)) {
+                    sx = clipTmp[0]
+                    sy = clipTmp[1]
+                }
+                activePopups[pIdx] = popup.copy(ageSec = nextAge, screenNormX = sx, screenNormY = sy)
+            }
+            pIdx--
+        }
+
+        if (phase != GamePhase.PLAYING || !trackingActive) {
+            if (clockSec - lastHudPublishSec >= 0.05f) {
+                publishHud(viewSector = 0, arrow = null, vpMatrix = vpMatrix)
+            }
+            clockSec += dt
+            return
+        }
+
+        clockSec += dt
+
+        // Handle pending reload or delayed auto-reload when mag hits 0.
+        if (pendingReload) {
+            pendingReload = false
+            startReload()
+        }
+        if (autoReloadDelaySec >= 0f) {
+            autoReloadDelaySec -= dt
+            if (autoReloadDelaySec <= 0f) {
+                autoReloadDelaySec = -1f
+                startReload()
+            }
+        }
+        if (reloadingSec > 0f) {
+            reloadingSec -= dt
+            if (reloadingSec <= 0f) {
+                reloadingSec = 0f
+                val load = min(MAG_SIZE - mag, spare)
+                mag += load
+                spare -= load
+            }
+        }
+
+        // Handle shooting (tap = single shot, hold = automatic at 0.32 s interval).
+        val wantsShot = pendingSingleShot || fireHeld
+        if (wantsShot) {
+            pendingSingleShot = false
+            tryFire(camToWorld)
+        }
+
+        // Wave queue spawning.
+        if (spawnQueue.isNotEmpty()) {
+            spawnTimerSec -= dt
+            if (spawnTimerSec <= 0f) {
+                spawnDrone(spawnQueue.removeFirst())
+                spawnTimerSec = 0.08f
+            }
+        } else if (drones.isEmpty()) {
+            startNextWave()
+        }
+
+        // Determine facing 60-degree sector (visible window: facing + left + right = 180°).
+        val forward = camToWorld.rotate(Vec3(0f, 0f, -1f))
+        val rawHeading = atan2(forward.x.toDouble(), -forward.z.toDouble()).toFloat()
+        val normHeading = ((rawHeading % TWO_PI) + TWO_PI) % TWO_PI
+        val viewSector = floor(normHeading / SECTOR_RAD).toInt() % SECTOR_COUNT
+
+        // Collect live visible drones ready to shoot (warp-in done).
+        val readyShooters = ArrayList<DroneEntity>(drones.size)
+        for (i in drones.indices) {
+            val d = drones[i]
+            d.visible = ((d.sector - viewSector + 7) % SECTOR_COUNT) < 3
+            if (d.visible && d.ageSec > 0.70f) {
+                readyShooters.add(d)
+            }
+        }
+
+        enemyBeatSec -= dt
+        val currentGunner = if (readyShooters.isNotEmpty()) {
+            readyShooters[enemyTurnIndex % readyShooters.size]
+        } else {
+            null
+        }
+
+        val swayOmega = TWO_PI / SWAY_CYCLE_SEC
+        val hoverOmega = TWO_PI / HOVER_CYCLE_SEC
+
+        for (i in drones.indices) {
+            val d = drones[i]
+            // Very slow idle sway (~0.25 m, 10 s cycle) and vertical hover (~0.10 m, 7 s cycle).
+            val sway = sin(clockSec * swayOmega + d.angleRad * 7f) * SWAY_AMPLITUDE_M
+            val hover = sin(clockSec * hoverOmega + d.angleRad * 5f) * HOVER_AMPLITUDE_M
+            val px = d.home.x + cos(d.angleRad) * sway
+            val py = d.home.y + hover
+            val pz = d.home.z + sin(d.angleRad) * sway
+            d.pos = Vec3(px, py, pz)
+
+            // Mark seen the first time it appears inside the camera frustum.
+            if (!d.seen && d.visible) {
+                if (projectToScreen(d.pos, vpMatrix, clipTmp)) {
+                    if (clipTmp[0] in 0f..1f && clipTmp[1] in 0f..1f) {
+                        d.seen = true
+                        particleSink.burst(
+                            px, py, pz,
+                            d.kind.eyeR, d.kind.eyeG, d.kind.eyeB,
+                            count = 36, size = 0.09f, life = 0.85f, spread = 1.5f, gravity = 0f,
+                        )
+                    }
+                }
+            }
+
+            if (d.seen) {
+                d.ageSec += dt
+            }
+            d.flinchSec = max(0f, d.flinchSec - dt)
+            d.hitFlashSec = max(0f, d.hitFlashSec - dt)
+
+            // Warp-in elastic overshoot scale + quick spin-in.
+            val b = min(1f, d.ageSec * 1.5f) - 1f
+            val warpScale = max(0.01f, 1f + 2.7f * b * b * b + 1.7f * b * b)
+            d.renderScale = d.effectiveScale * warpScale
+            d.warpSpinAngle = max(0f, 0.8f - d.ageSec) * 9f
+
+            // Spinning rotors, blinking navigation lights, Boss rotating rings.
+            d.rotorAngle = (d.rotorAngle + dt * 45f) % TWO_PI
+            d.lampLeftOn = ((clockSec * 1.5f + d.angleRad) % 1f) < 0.5f
+            d.lampRightOn = ((clockSec * 1.5f + d.angleRad + 0.5f) % 1f) < 0.5f
+            if (d.kind.hasBossRings) {
+                d.ringAngleX = (d.ringAngleX + dt * 1.7f) % TWO_PI
+                d.ringAngleY = (d.ringAngleY + dt * 2.4f) % TWO_PI
+            }
+
+            // Telegraph eye glow & inward charge particles during final 0.7 s before shot.
+            val charging = d === currentGunner && enemyBeatSec < ENEMY_TELEGRAPH_SEC
+            d.isCharging = charging
+            d.eyeGlowIntensity = if (charging) {
+                2.0f + sin(clockSec * 30f) * 1.5f
+            } else {
+                1.0f
+            }
+
+            if (d.visible) {
+                if (charging) {
+                    d.chargeAccum += dt
+                    while (d.chargeAccum >= 0.045f) {
+                        d.chargeAccum -= 0.045f
+                        val ox = randRange(-1f, 1f) * 0.35f * d.effectiveScale
+                        val oy = randRange(-1f, 1f) * 0.35f * d.effectiveScale
+                        val oz = randRange(-1f, 1f) * 0.35f * d.effectiveScale
+                        particleSink.emit(
+                            px + ox, py + oy, pz + oz,
+                            -ox * 3.8f, -oy * 3.8f, -oz * 3.8f,
+                            d.kind.eyeR, d.kind.eyeG, d.kind.eyeB,
+                            size = 0.07f, life = 0.25f, gravity = 0f,
+                        )
+                    }
+                } else {
+                    d.chargeAccum = 0f
+                }
+
+                // Smoke when damaged below half HP.
+                if (d.hp * 2 < d.maxHp) {
+                    d.smokeAccum += dt
+                    while (d.smokeAccum >= 0.075f) {
+                        d.smokeAccum -= 0.075f
+                        particleSink.emit(
+                            px + randRange(-0.1f, 0.1f),
+                            py + randRange(-0.05f, 0.1f),
+                            pz + randRange(-0.1f, 0.1f),
+                            randRange(-0.18f, 0.18f),
+                            0.55f,
+                            randRange(-0.18f, 0.18f),
+                            0.46f, 0.46f, 0.50f,
+                            size = 0.22f * d.effectiveScale, life = 0.90f, gravity = 0f,
+                        )
+                    }
+                }
+
+                // Subtle colored hover glow motes underneath seen drones.
+                if (d.seen) {
+                    d.trailAccum += dt
+                    while (d.trailAccum >= 0.08f) {
+                        d.trailAccum -= 0.08f
+                        particleSink.emit(
+                            px + randRange(-0.06f, 0.06f),
+                            py - 0.10f * d.effectiveScale,
+                            pz + randRange(-0.06f, 0.06f),
+                            randRange(-0.05f, 0.05f),
+                            -0.40f,
+                            randRange(-0.05f, 0.05f),
+                            d.kind.eyeR, d.kind.eyeG, d.kind.eyeB,
+                            size = 0.065f * d.effectiveScale, life = 0.42f, gravity = 0f,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Fire one projectile every 2 seconds, cycling through visible ready drones.
+        if (enemyBeatSec <= 0f) {
+            enemyBeatSec = ENEMY_FIRE_INTERVAL_SEC
+            if (currentGunner != null) {
+                enemyTurnIndex += 1
+                val dmg = if (currentGunner.kind.minDmg == currentGunner.kind.maxDmg) {
+                    currentGunner.kind.maxDmg
+                } else {
+                    rng.nextInt(currentGunner.kind.minDmg, currentGunner.kind.maxDmg + 1)
+                }
+                projectiles.add(
+                    EnemyProjectile(
+                        startPos = currentGunner.pos,
+                        pos = currentGunner.pos,
+                        damage = dmg,
+                    )
+                )
+                audioSink.onEnemyFire()
+            }
+        }
+
+        // Advance enemy projectiles toward player origin (0, 0, 0) in ~1.7 s.
+        var sIdx = projectiles.size - 1
+        while (sIdx >= 0) {
+            val s = projectiles[sIdx]
+            s.progress += dt / ENEMY_SHOT_FLIGHT_SEC
+            val remain = max(0f, 1f - s.progress)
+            s.pos = Vec3(s.startPos.x * remain, s.startPos.y * remain, s.startPos.z * remain)
+
+            // Glowing trail behind projectile.
+            s.trailAccum += dt
+            while (s.trailAccum >= 0.025f) {
+                s.trailAccum -= 0.025f
+                particleSink.emit(
+                    s.pos.x, s.pos.y, s.pos.z,
+                    randRange(-0.08f, 0.08f), randRange(-0.08f, 0.08f), randRange(-0.08f, 0.08f),
+                    1.0f, 0.32f, 0.10f,
+                    size = 0.13f, life = 0.35f, gravity = 0f,
+                )
+            }
+
+            if (s.progress >= 0.93f) {
+                projectiles.removeAt(sIdx)
+                hp = max(0, hp - s.damage)
+                hurtFlash = 1f
+                audioSink.onHurt()
+                if (hp <= 0) {
+                    phase = GamePhase.GAME_OVER
+                    fireHeld = false
+                    scoped = false
+                    audioSink.onSpatialBuzz(emptyMap())
+                    audioSink.onGameOver()
+                }
+            }
+            sIdx--
+        }
+
+        // Update spatial stereo drone buzz from nearest visible drone of each kind.
+        if (phase == GamePhase.PLAYING) {
+            spatialBuzzMap.clear()
+            val viewQuat = camToWorld.conjugate()
+            for (i in drones.indices) {
+                val d = drones[i]
+                if (!d.visible) continue
+                val inCam = viewQuat.rotate(d.pos)
+                val dist = sqrt(inCam.x * inCam.x + inCam.y * inCam.y + inCam.z * inCam.z)
+                val gain = (0.85f / max(3f, dist)).coerceIn(0f, 1f)
+                val pan = (inCam.x / 5f).coerceIn(-1f, 1f)
+                val prev = spatialBuzzMap[d.kind]
+                if (prev == null || gain > prev.first) {
+                    spatialBuzzMap[d.kind] = Pair(gain, pan)
+                }
+            }
+            audioSink.onSpatialBuzz(spatialBuzzMap)
+        }
+
+        // Compute off-screen directional arrow pointing to an unseen drone.
+        val arrow = computeUnseenArrow(camToWorld, vpMatrix)
+
+        if (clockSec - lastHudPublishSec >= 0.045f) {
+            publishHud(viewSector = viewSector, arrow = arrow, vpMatrix = vpMatrix)
+        }
+    }
+
+    private fun startReload() {
+        if (phase != GamePhase.PLAYING || reloadingSec > 0f || mag >= MAG_SIZE || spare <= 0) {
+            return
+        }
+        reloadingSec = RELOAD_DURATION_SEC
+        audioSink.onReloadStart()
+    }
+
+    private fun tryFire(camToWorld: Quaternion) {
+        if (phase != GamePhase.PLAYING || reloadingSec > 0f) return
+        if (clockSec - lastShotClockSec < FIRE_INTERVAL_SEC) return
+
+        if (mag <= 0) {
+            lastShotClockSec = clockSec
+            audioSink.onEmptyClick()
+            if (spare > 0) {
+                startReload()
+            } else {
+                showBanner("Out of ammunition")
+            }
+            return
+        }
+
+        lastShotClockSec = clockSec
+        mag -= 1
+        audioSink.onGunshot()
+        onShotVisual?.invoke()
+        if (mag == 0 && spare > 0) {
+            autoReloadDelaySec = AUTO_RELOAD_DELAY_SEC
+        }
+
+        val forward = camToWorld.rotate(Vec3(0f, 0f, -1f))
+        val right = camToWorld.rotate(Vec3(1f, 0f, 0f))
+        val up = camToWorld.rotate(Vec3(0f, 1f, 0f))
+        val spread = if (scoped) 0f else HIP_FIRE_SPREAD
+        val sx = randRange(-spread, spread)
+        val sy = randRange(-spread, spread)
+        val rawDirX = forward.x + right.x * sx + up.x * sy
+        val rawDirY = forward.y + right.y * sx + up.y * sy
+        val rawDirZ = forward.z + right.z * sx + up.z * sy
+        val dirLen = sqrt(rawDirX * rawDirX + rawDirY * rawDirY + rawDirZ * rawDirZ).coerceAtLeast(1e-6f)
+        val dirX = rawDirX / dirLen
+        val dirY = rawDirY / dirLen
+        val dirZ = rawDirZ / dirLen
+
+        // Find nearest visible drone hit by the aiming ray.
+        var bestDrone: DroneEntity? = null
+        var bestProj = Float.MAX_VALUE
+        for (i in drones.indices) {
+            val d = drones[i]
+            if (!d.visible) continue
+            val proj = d.pos.x * dirX + d.pos.y * dirY + d.pos.z * dirZ
+            if (proj <= 0f || proj >= bestProj) continue
+            val cx = dirX * proj - d.pos.x
+            val cy = dirY * proj - d.pos.y
+            val cz = dirZ * proj - d.pos.z
+            val hitRadius = max(0.32f, 0.48f * d.effectiveScale)
+            if (cx * cx + cy * cy + cz * cz < hitRadius * hitRadius) {
+                bestProj = proj
+                bestDrone = d
+            }
+        }
+
+        // Subtle tracer streak from lower-right camera offset toward hit point / 10 m.
+        val tracerLen = if (bestDrone != null) bestProj else 10f
+        val fromX = right.x * 0.14f - up.x * 0.10f + forward.x * 0.35f
+        val fromY = right.y * 0.14f - up.y * 0.10f + forward.y * 0.35f
+        val fromZ = right.z * 0.14f - up.z * 0.10f + forward.z * 0.35f
+        val toX = dirX * tracerLen
+        val toY = dirY * tracerLen
+        val toZ = dirZ * tracerLen
+        for (step in 2..13) {
+            val t = step / 13f
+            particleSink.emit(
+                fromX + (toX - fromX) * t,
+                fromY + (toY - fromY) * t,
+                fromZ + (toZ - fromZ) * t,
+                0f, 0f, 0f,
+                1.0f, 0.82f, 0.48f,
+                size = 0.032f, life = 0.06f + step * 0.008f, gravity = 0f,
+            )
+        }
+
+        if (bestDrone != null) {
+            val dmg = rng.nextInt(BULLET_MIN_DMG, BULLET_MAX_DMG + 1)
+            bestDrone.hp -= dmg
+            bestDrone.flinchSec = 0.15f
+            bestDrone.hitFlashSec = 0.10f
+            hitMarkerSec = 0.15f
+            audioSink.onHit()
+
+            val pId = nextPopupId++
+            popupWorldPos[pId] = bestDrone.pos
+            activePopups.add(
+                DamagePopup(
+                    id = pId,
+                    damage = dmg,
+                    screenNormX = 0.5f,
+                    screenNormY = 0.5f,
+                    ageSec = 0f,
+                )
+            )
+
+            particleSink.burst(
+                bestDrone.pos.x, bestDrone.pos.y, bestDrone.pos.z,
+                1.0f, 0.76f, 0.36f,
+                count = 14, size = 0.065f, life = 0.45f, spread = 1.8f, gravity = 3.0f,
+            )
+
+            if (bestDrone.hp <= 0) {
+                emitExplosion(bestDrone)
+                drones.remove(bestDrone)
+                score += bestDrone.kind.score
+                kills += 1
+                spare += KILL_SPARE_BONUS
+                audioSink.onExplosion()
+            }
+        }
+    }
+
+    private fun emitExplosion(d: DroneEntity) {
+        val c = d.pos
+        // Core fireball
+        particleSink.burst(c.x, c.y, c.z, 1.0f, 0.48f, 0.10f, 65, 0.34f, 0.60f, 1.6f, 0f)
+        // Bright sparks
+        particleSink.burst(c.x, c.y, c.z, 1.0f, 0.95f, 0.75f, 45, 0.08f, 1.25f, 4.8f, 3.0f)
+        // Colored hull fragments
+        particleSink.burst(c.x, c.y, c.z, d.kind.eyeR, d.kind.eyeG, d.kind.eyeB, 32, 0.09f, 1.1f, 3.6f, 2.5f)
+        // Dark smoke cloud
+        particleSink.burst(c.x, c.y, c.z, 0.28f, 0.28f, 0.32f, 32, 0.44f, 1.65f, 0.7f, -0.3f)
+        // Horizontal shockwave ring
+        for (i in 0 until 40) {
+            val a = i * (TWO_PI / 40f)
+            particleSink.emit(
+                c.x, c.y, c.z,
+                cos(a) * 4.8f, 0f, sin(a) * 4.8f,
+                1.0f, 0.70f, 0.30f,
+                size = 0.10f, life = 0.42f, gravity = 0f,
+            )
+        }
+    }
+
+    private fun computeUnseenArrow(camToWorld: Quaternion, vpMatrix: FloatArray): OffscreenArrow? {
+        var unseenCount = 0
+        var target: DroneEntity? = null
+        for (i in drones.indices) {
+            val d = drones[i]
+            if (!d.seen) {
+                unseenCount += 1
+                if (target == null) target = d
+            }
+        }
+        val arrowDrone = target ?: return null
+
+        val viewQuat = camToWorld.conjugate()
+        val inCam = viewQuat.rotate(arrowDrone.pos)
+        val projected = projectToScreen(arrowDrone.pos, vpMatrix, clipTmp)
+        val onScreen = projected && inCam.z < 0f && clipTmp[0] in 0.04f..0.96f && clipTmp[1] in 0.04f..0.96f
+        if (onScreen) return null
+
+        val dir = if (abs(inCam.x) > abs(inCam.y) || inCam.z >= 0f) {
+            if (inCam.x < 0f) ArrowDirection.LEFT else ArrowDirection.RIGHT
+        } else {
+            if (inCam.y < 0f) ArrowDirection.DOWN else ArrowDirection.UP
+        }
+
+        val nx = when (dir) {
+            ArrowDirection.LEFT -> 0.16f
+            ArrowDirection.RIGHT -> 0.84f
+            ArrowDirection.UP, ArrowDirection.DOWN -> 0.50f
+        }
+        val ny = when (dir) {
+            ArrowDirection.UP -> 0.18f
+            ArrowDirection.DOWN -> 0.82f
+            ArrowDirection.LEFT, ArrowDirection.RIGHT -> 0.50f
+        }
+        return OffscreenArrow(
+            direction = dir,
+            normX = nx,
+            normY = ny,
+            unseenCount = unseenCount,
+        )
+    }
+
+    private fun projectToScreen(worldPos: Vec3, vpMatrix: FloatArray, out: FloatArray): Boolean {
+        val x = worldPos.x
+        val y = worldPos.y
+        val z = worldPos.z
+        val cx = vpMatrix[0] * x + vpMatrix[4] * y + vpMatrix[8] * z + vpMatrix[12]
+        val cy = vpMatrix[1] * x + vpMatrix[5] * y + vpMatrix[9] * z + vpMatrix[13]
+        val cz = vpMatrix[2] * x + vpMatrix[6] * y + vpMatrix[10] * z + vpMatrix[14]
+        val cw = vpMatrix[3] * x + vpMatrix[7] * y + vpMatrix[11] * z + vpMatrix[15]
+        if (cw <= 0.001f) return false
+        val ndcX = cx / cw
+        val ndcY = cy / cw
+        val ndcZ = cz / cw
+        out[0] = (ndcX + 1f) * 0.5f
+        out[1] = (1f - ndcY) * 0.5f
+        out[2] = ndcZ
+        out[3] = cw
+        return ndcZ in -1f..1f
+    }
+
+    private fun showBanner(message: String) {
+        bannerMsg = message
+        bannerTimerSec = 2.4f
+    }
+
+    private fun publishHud(viewSector: Int, arrow: OffscreenArrow?, vpMatrix: FloatArray?) {
+        lastHudPublishSec = clockSec
+        var visibleCount = 0
+        for (i in drones.indices) {
+            if (drones[i].visible) visibleCount++
+        }
+        val popupsCopy = if (activePopups.isEmpty()) {
+            emptyList()
+        } else {
+            ArrayList(activePopups)
+        }
+        hudState = GameHudState(
+            phase = phase,
+            hp = hp,
+            maxHp = MAX_PLAYER_HP,
+            mag = mag,
+            maxMag = MAG_SIZE,
+            spare = spare,
+            reloading = reloadingSec > 0f,
+            reloadProgress = if (reloadingSec > 0f) {
+                (1f - reloadingSec / RELOAD_DURATION_SEC).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
+            wave = wave,
+            score = score,
+            kills = kills,
+            aliveCount = drones.size + spawnQueue.size,
+            visibleCount = visibleCount,
+            viewSector = viewSector,
+            hitMarkerActive = hitMarkerSec > 0f,
+            hurtFlashAlpha = hurtFlash,
+            scoped = isScoped(),
+            zoomRatio = currentZoomRatio,
+            recoilAmount = currentRecoil,
+            bannerMessage = bannerMsg,
+            arrow = arrow,
+            damagePopups = popupsCopy,
+        )
+    }
+
+    private fun randRange(minVal: Float, maxVal: Float): Float =
+        minVal + rng.nextFloat() * (maxVal - minVal)
+}

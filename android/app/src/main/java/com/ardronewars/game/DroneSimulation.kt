@@ -83,7 +83,16 @@ class DroneSimulation(
     private val spawnQueue = ArrayDeque<SpawnSpec>()
     private val activePopups = ArrayList<DamagePopup>(16)
     private val popupWorldPos = HashMap<Long, Vec3>(16)
-    private val spatialBuzzMap = HashMap<DroneKind, Pair<Float, Float>>(4)
+    private val readyShooters = ArrayList<DroneEntity>(28)
+    private val buzzGains = FloatArray(DroneKind.entries.size)
+    private val buzzPans = FloatArray(DroneKind.entries.size)
+    private val fwdTmp = FloatArray(3)
+    private val rightTmp = FloatArray(3)
+    private val upTmp = FloatArray(3)
+    private val inCamTmp = FloatArray(3)
+    private var lastViewSector = 0
+    private var lastArrow: OffscreenArrow? = null
+    private var hudDirty = true
 
     private var phase = GamePhase.PLAYING
     private var hp = MAX_PLAYER_HP
@@ -149,6 +158,27 @@ class DroneSimulation(
 
     fun isReloading(): Boolean = reloadingSec > 0f
 
+    fun setPaused(paused: Boolean) {
+        if (phase == GamePhase.GAME_OVER) return
+        val next = if (paused) GamePhase.PAUSED else GamePhase.PLAYING
+        if (phase != next) {
+            phase = next
+            if (paused) {
+                fireHeld = false
+                pendingSingleShot = false
+                scoped = false
+                audioSink.onScopeChanged(false)
+                buzzGains.fill(0f)
+                buzzPans.fill(0f)
+                audioSink.onSpatialBuzzArrays(buzzGains, buzzPans)
+            }
+            hudDirty = true
+            publishHud(viewSector = lastViewSector, arrow = lastArrow, vpMatrix = null)
+        }
+    }
+
+    fun isPaused(): Boolean = phase == GamePhase.PAUSED
+
     fun requestReload() {
         pendingReload = true
     }
@@ -191,8 +221,13 @@ class DroneSimulation(
         scoped = false
         pendingSingleShot = false
         pendingReload = false
-        spatialBuzzMap.clear()
-        audioSink.onSpatialBuzz(emptyMap())
+        fireHeld = false
+        buzzGains.fill(0f)
+        buzzPans.fill(0f)
+        lastViewSector = 0
+        lastArrow = null
+        hudDirty = true
+        audioSink.onSpatialBuzzArrays(buzzGains, buzzPans)
         startNextWave()
         publishHud(viewSector = 0, arrow = null, vpMatrix = null)
     }
@@ -315,10 +350,12 @@ class DroneSimulation(
         }
 
         if (phase != GamePhase.PLAYING || !trackingActive) {
-            if (clockSec - lastHudPublishSec >= 0.05f) {
-                publishHud(viewSector = 0, arrow = null, vpMatrix = vpMatrix)
+            if (hudDirty || clockSec - lastHudPublishSec >= 0.08f) {
+                publishHud(viewSector = lastViewSector, arrow = lastArrow, vpMatrix = vpMatrix)
             }
-            clockSec += dt
+            if (phase == GamePhase.GAME_OVER) {
+                clockSec += dt
+            }
             return
         }
 
@@ -365,13 +402,14 @@ class DroneSimulation(
         }
 
         // Determine facing 60-degree sector (visible window: facing + left + right = 180°).
-        val forward = camToWorld.rotate(Vec3(0f, 0f, -1f))
-        val rawHeading = atan2(forward.x.toDouble(), -forward.z.toDouble()).toFloat()
+        camToWorld.rotateInto(0f, 0f, -1f, fwdTmp)
+        val rawHeading = atan2(fwdTmp[0].toDouble(), -fwdTmp[2].toDouble()).toFloat()
         val normHeading = ((rawHeading % TWO_PI) + TWO_PI) % TWO_PI
         val viewSector = floor(normHeading / SECTOR_RAD).toInt() % SECTOR_COUNT
+        lastViewSector = viewSector
 
-        // Collect live visible drones ready to shoot (warp-in done).
-        val readyShooters = ArrayList<DroneEntity>(drones.size)
+        // Collect live visible drones ready to shoot (reuse pre-allocated list).
+        readyShooters.clear()
         for (i in drones.indices) {
             val d = drones[i]
             d.visible = ((d.sector - viewSector + 7) % SECTOR_COUNT) < 3
@@ -395,14 +433,16 @@ class DroneSimulation(
             // Very slow idle sway (~0.25 m, 10 s cycle) and vertical hover (~0.10 m, 7 s cycle).
             val sway = sin(clockSec * swayOmega + d.angleRad * 7f) * SWAY_AMPLITUDE_M
             val hover = sin(clockSec * hoverOmega + d.angleRad * 5f) * HOVER_AMPLITUDE_M
-            val px = d.home.x + cos(d.angleRad) * sway
+            val px = d.home.x + d.cosAngle * sway
             val py = d.home.y + hover
-            val pz = d.home.z + sin(d.angleRad) * sway
-            d.pos = Vec3(px, py, pz)
+            val pz = d.home.z + d.sinAngle * sway
+            d.px = px
+            d.py = py
+            d.pz = pz
 
             // Mark seen the first time it appears inside the camera frustum.
             if (!d.seen && d.visible) {
-                if (projectToScreen(d.pos, vpMatrix, clipTmp)) {
+                if (projectCoordsToScreen(px, py, pz, vpMatrix, clipTmp)) {
                     if (clipTmp[0] in 0f..1f && clipTmp[1] in 0f..1f) {
                         d.seen = true
                         particleSink.burst(
@@ -513,8 +553,12 @@ class DroneSimulation(
                 }
                 projectiles.add(
                     EnemyProjectile(
-                        startPos = currentGunner.pos,
-                        pos = currentGunner.pos,
+                        startX = currentGunner.px,
+                        startY = currentGunner.py,
+                        startZ = currentGunner.pz,
+                        px = currentGunner.px,
+                        py = currentGunner.py,
+                        pz = currentGunner.pz,
                         damage = dmg,
                     )
                 )
@@ -528,14 +572,16 @@ class DroneSimulation(
             val s = projectiles[sIdx]
             s.progress += dt / ENEMY_SHOT_FLIGHT_SEC
             val remain = max(0f, 1f - s.progress)
-            s.pos = Vec3(s.startPos.x * remain, s.startPos.y * remain, s.startPos.z * remain)
+            s.px = s.startX * remain
+            s.py = s.startY * remain
+            s.pz = s.startZ * remain
 
             // Glowing trail behind projectile.
             s.trailAccum += dt
             while (s.trailAccum >= 0.025f) {
                 s.trailAccum -= 0.025f
                 particleSink.emit(
-                    s.pos.x, s.pos.y, s.pos.z,
+                    s.px, s.py, s.pz,
                     randRange(-0.08f, 0.08f), randRange(-0.08f, 0.08f), randRange(-0.08f, 0.08f),
                     1.0f, 0.32f, 0.10f,
                     size = 0.13f, life = 0.35f, gravity = 0f,
@@ -546,41 +592,45 @@ class DroneSimulation(
                 projectiles.removeAt(sIdx)
                 hp = max(0, hp - s.damage)
                 hurtFlash = 1f
+                hudDirty = true
                 audioSink.onHurt()
                 if (hp <= 0) {
                     phase = GamePhase.GAME_OVER
                     fireHeld = false
                     scoped = false
-                    audioSink.onSpatialBuzz(emptyMap())
+                    buzzGains.fill(0f)
+                    buzzPans.fill(0f)
+                    audioSink.onSpatialBuzzArrays(buzzGains, buzzPans)
                     audioSink.onGameOver()
                 }
             }
             sIdx--
         }
 
-        // Update spatial stereo drone buzz from nearest visible drone of each kind.
+        // Update spatial stereo drone buzz from nearest visible drone of each kind (zero allocations).
         if (phase == GamePhase.PLAYING) {
-            spatialBuzzMap.clear()
-            val viewQuat = camToWorld.conjugate()
+            buzzGains.fill(0f)
+            buzzPans.fill(0f)
             for (i in drones.indices) {
                 val d = drones[i]
                 if (!d.visible) continue
-                val inCam = viewQuat.rotate(d.pos)
-                val dist = sqrt(inCam.x * inCam.x + inCam.y * inCam.y + inCam.z * inCam.z)
+                camToWorld.conjugateRotateInto(d.px, d.py, d.pz, inCamTmp)
+                val dist = sqrt(inCamTmp[0] * inCamTmp[0] + inCamTmp[1] * inCamTmp[1] + inCamTmp[2] * inCamTmp[2])
                 val gain = (0.85f / max(3f, dist)).coerceIn(0f, 1f)
-                val pan = (inCam.x / 5f).coerceIn(-1f, 1f)
-                val prev = spatialBuzzMap[d.kind]
-                if (prev == null || gain > prev.first) {
-                    spatialBuzzMap[d.kind] = Pair(gain, pan)
+                val idx = d.kind.ordinal
+                if (gain > buzzGains[idx]) {
+                    buzzGains[idx] = gain
+                    buzzPans[idx] = (inCamTmp[0] / 5f).coerceIn(-1f, 1f)
                 }
             }
-            audioSink.onSpatialBuzz(spatialBuzzMap)
+            audioSink.onSpatialBuzzArrays(buzzGains, buzzPans)
         }
 
         // Compute off-screen directional arrow pointing to an unseen drone.
         val arrow = computeUnseenArrow(camToWorld, vpMatrix)
+        lastArrow = arrow
 
-        if (clockSec - lastHudPublishSec >= 0.045f) {
+        if (hudDirty || clockSec - lastHudPublishSec >= 0.05f) {
             publishHud(viewSector = viewSector, arrow = arrow, vpMatrix = vpMatrix)
         }
     }
@@ -616,15 +666,15 @@ class DroneSimulation(
             autoReloadDelaySec = AUTO_RELOAD_DELAY_SEC
         }
 
-        val forward = camToWorld.rotate(Vec3(0f, 0f, -1f))
-        val right = camToWorld.rotate(Vec3(1f, 0f, 0f))
-        val up = camToWorld.rotate(Vec3(0f, 1f, 0f))
+        camToWorld.rotateInto(0f, 0f, -1f, fwdTmp)
+        camToWorld.rotateInto(1f, 0f, 0f, rightTmp)
+        camToWorld.rotateInto(0f, 1f, 0f, upTmp)
         val spread = if (scoped) 0f else HIP_FIRE_SPREAD
         val sx = randRange(-spread, spread)
         val sy = randRange(-spread, spread)
-        val rawDirX = forward.x + right.x * sx + up.x * sy
-        val rawDirY = forward.y + right.y * sx + up.y * sy
-        val rawDirZ = forward.z + right.z * sx + up.z * sy
+        val rawDirX = fwdTmp[0] + rightTmp[0] * sx + upTmp[0] * sy
+        val rawDirY = fwdTmp[1] + rightTmp[1] * sx + upTmp[1] * sy
+        val rawDirZ = fwdTmp[2] + rightTmp[2] * sx + upTmp[2] * sy
         val dirLen = sqrt(rawDirX * rawDirX + rawDirY * rawDirY + rawDirZ * rawDirZ).coerceAtLeast(1e-6f)
         val dirX = rawDirX / dirLen
         val dirY = rawDirY / dirLen
@@ -636,11 +686,11 @@ class DroneSimulation(
         for (i in drones.indices) {
             val d = drones[i]
             if (!d.visible) continue
-            val proj = d.pos.x * dirX + d.pos.y * dirY + d.pos.z * dirZ
+            val proj = d.px * dirX + d.py * dirY + d.pz * dirZ
             if (proj <= 0f || proj >= bestProj) continue
-            val cx = dirX * proj - d.pos.x
-            val cy = dirY * proj - d.pos.y
-            val cz = dirZ * proj - d.pos.z
+            val cx = dirX * proj - d.px
+            val cy = dirY * proj - d.py
+            val cz = dirZ * proj - d.pz
             val hitRadius = max(0.32f, 0.48f * d.effectiveScale)
             if (cx * cx + cy * cy + cz * cz < hitRadius * hitRadius) {
                 bestProj = proj
@@ -650,9 +700,9 @@ class DroneSimulation(
 
         // Subtle tracer streak from lower-right camera offset toward hit point / 10 m.
         val tracerLen = if (bestDrone != null) bestProj else 10f
-        val fromX = right.x * 0.14f - up.x * 0.10f + forward.x * 0.35f
-        val fromY = right.y * 0.14f - up.y * 0.10f + forward.y * 0.35f
-        val fromZ = right.z * 0.14f - up.z * 0.10f + forward.z * 0.35f
+        val fromX = rightTmp[0] * 0.14f - upTmp[0] * 0.10f + fwdTmp[0] * 0.35f
+        val fromY = rightTmp[1] * 0.14f - upTmp[1] * 0.10f + fwdTmp[1] * 0.35f
+        val fromZ = rightTmp[2] * 0.14f - upTmp[2] * 0.10f + fwdTmp[2] * 0.35f
         val toX = dirX * tracerLen
         val toY = dirY * tracerLen
         val toZ = dirZ * tracerLen
@@ -668,6 +718,7 @@ class DroneSimulation(
             )
         }
 
+        hudDirty = true
         if (bestDrone != null) {
             val dmg = rng.nextInt(BULLET_MIN_DMG, BULLET_MAX_DMG + 1)
             bestDrone.hp -= dmg
@@ -677,7 +728,7 @@ class DroneSimulation(
             audioSink.onHit()
 
             val pId = nextPopupId++
-            popupWorldPos[pId] = bestDrone.pos
+            popupWorldPos[pId] = Vec3(bestDrone.px, bestDrone.py, bestDrone.pz)
             activePopups.add(
                 DamagePopup(
                     id = pId,
@@ -689,7 +740,7 @@ class DroneSimulation(
             )
 
             particleSink.burst(
-                bestDrone.pos.x, bestDrone.pos.y, bestDrone.pos.z,
+                bestDrone.px, bestDrone.py, bestDrone.pz,
                 1.0f, 0.76f, 0.36f,
                 count = 14, size = 0.065f, life = 0.45f, spread = 1.8f, gravity = 3.0f,
             )
@@ -706,20 +757,20 @@ class DroneSimulation(
     }
 
     private fun emitExplosion(d: DroneEntity) {
-        val c = d.pos
+        val cx = d.px; val cy = d.py; val cz = d.pz
         // Core fireball
-        particleSink.burst(c.x, c.y, c.z, 1.0f, 0.48f, 0.10f, 65, 0.34f, 0.60f, 1.6f, 0f)
+        particleSink.burst(cx, cy, cz, 1.0f, 0.48f, 0.10f, 65, 0.34f, 0.60f, 1.6f, 0f)
         // Bright sparks
-        particleSink.burst(c.x, c.y, c.z, 1.0f, 0.95f, 0.75f, 45, 0.08f, 1.25f, 4.8f, 3.0f)
+        particleSink.burst(cx, cy, cz, 1.0f, 0.95f, 0.75f, 45, 0.08f, 1.25f, 4.8f, 3.0f)
         // Colored hull fragments
-        particleSink.burst(c.x, c.y, c.z, d.kind.eyeR, d.kind.eyeG, d.kind.eyeB, 32, 0.09f, 1.1f, 3.6f, 2.5f)
+        particleSink.burst(cx, cy, cz, d.kind.eyeR, d.kind.eyeG, d.kind.eyeB, 32, 0.09f, 1.1f, 3.6f, 2.5f)
         // Dark smoke cloud
-        particleSink.burst(c.x, c.y, c.z, 0.28f, 0.28f, 0.32f, 32, 0.44f, 1.65f, 0.7f, -0.3f)
+        particleSink.burst(cx, cy, cz, 0.28f, 0.28f, 0.32f, 32, 0.44f, 1.65f, 0.7f, -0.3f)
         // Horizontal shockwave ring
         for (i in 0 until 40) {
             val a = i * (TWO_PI / 40f)
             particleSink.emit(
-                c.x, c.y, c.z,
+                cx, cy, cz,
                 cos(a) * 4.8f, 0f, sin(a) * 4.8f,
                 1.0f, 0.70f, 0.30f,
                 size = 0.10f, life = 0.42f, gravity = 0f,
@@ -739,16 +790,15 @@ class DroneSimulation(
         }
         val arrowDrone = target ?: return null
 
-        val viewQuat = camToWorld.conjugate()
-        val inCam = viewQuat.rotate(arrowDrone.pos)
-        val projected = projectToScreen(arrowDrone.pos, vpMatrix, clipTmp)
-        val onScreen = projected && inCam.z < 0f && clipTmp[0] in 0.04f..0.96f && clipTmp[1] in 0.04f..0.96f
+        camToWorld.conjugateRotateInto(arrowDrone.px, arrowDrone.py, arrowDrone.pz, inCamTmp)
+        val projected = projectCoordsToScreen(arrowDrone.px, arrowDrone.py, arrowDrone.pz, vpMatrix, clipTmp)
+        val onScreen = projected && inCamTmp[2] < 0f && clipTmp[0] in 0.04f..0.96f && clipTmp[1] in 0.04f..0.96f
         if (onScreen) return null
 
-        val dir = if (abs(inCam.x) > abs(inCam.y) || inCam.z >= 0f) {
-            if (inCam.x < 0f) ArrowDirection.LEFT else ArrowDirection.RIGHT
+        val dir = if (abs(inCamTmp[0]) > abs(inCamTmp[1]) || inCamTmp[2] >= 0f) {
+            if (inCamTmp[0] < 0f) ArrowDirection.LEFT else ArrowDirection.RIGHT
         } else {
-            if (inCam.y < 0f) ArrowDirection.DOWN else ArrowDirection.UP
+            if (inCamTmp[1] < 0f) ArrowDirection.DOWN else ArrowDirection.UP
         }
 
         val nx = when (dir) {
@@ -769,10 +819,10 @@ class DroneSimulation(
         )
     }
 
-    private fun projectToScreen(worldPos: Vec3, vpMatrix: FloatArray, out: FloatArray): Boolean {
-        val x = worldPos.x
-        val y = worldPos.y
-        val z = worldPos.z
+    private fun projectToScreen(worldPos: Vec3, vpMatrix: FloatArray, out: FloatArray): Boolean =
+        projectCoordsToScreen(worldPos.x, worldPos.y, worldPos.z, vpMatrix, out)
+
+    private fun projectCoordsToScreen(x: Float, y: Float, z: Float, vpMatrix: FloatArray, out: FloatArray): Boolean {
         val cx = vpMatrix[0] * x + vpMatrix[4] * y + vpMatrix[8] * z + vpMatrix[12]
         val cy = vpMatrix[1] * x + vpMatrix[5] * y + vpMatrix[9] * z + vpMatrix[13]
         val cz = vpMatrix[2] * x + vpMatrix[6] * y + vpMatrix[10] * z + vpMatrix[14]
@@ -791,10 +841,12 @@ class DroneSimulation(
     private fun showBanner(message: String) {
         bannerMsg = message
         bannerTimerSec = 2.4f
+        hudDirty = true
     }
 
     private fun publishHud(viewSector: Int, arrow: OffscreenArrow?, vpMatrix: FloatArray?) {
         lastHudPublishSec = clockSec
+        hudDirty = false
         var visibleCount = 0
         for (i in drones.indices) {
             if (drones[i].visible) visibleCount++

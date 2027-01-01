@@ -10,11 +10,15 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -23,15 +27,28 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.ardronewars.audio.Haptics
 import com.ardronewars.audio.SoundEngine
 import com.ardronewars.sensor.OrientationTracker
+import com.ardronewars.settings.GameSettings
+import com.ardronewars.settings.SettingsStore
 import com.ardronewars.ui.ArDroneWarsTheme
 import com.ardronewars.ui.GameScreen
+import com.ardronewars.ui.HomeScreen
+import com.ardronewars.ui.SettingsOverlay
+
+private enum class AppRoute {
+    HOME,
+    GAME,
+}
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var orientationTracker: OrientationTracker
     private lateinit var soundEngine: SoundEngine
     private lateinit var haptics: Haptics
+    private lateinit var settingsStore: SettingsStore
 
+    private var route by mutableStateOf(AppRoute.HOME)
+    private var showSettings by mutableStateOf(false)
+    private var gameSettings by mutableStateOf(GameSettings())
     private var hasCameraPermission by mutableStateOf(false)
     private var permanentlyDenied by mutableStateOf(false)
     private var requestedOnce = false
@@ -45,8 +62,9 @@ class MainActivity : ComponentActivity() {
                 !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.CAMERA)
         } else {
             permanentlyDenied = false
-            orientationTracker.start()
-            soundEngine.start()
+            if (route == AppRoute.GAME) {
+                orientationTracker.start()
+            }
         }
     }
 
@@ -61,29 +79,68 @@ class MainActivity : ComponentActivity() {
         orientationTracker = OrientationTracker(this)
         soundEngine = SoundEngine()
         haptics = Haptics(this)
+        settingsStore = SettingsStore(this)
         val supportsGlEs3 = checkOpenGlEs3Support()
+
+        gameSettings = settingsStore.load()
+        applyAudioSettings(gameSettings)
 
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA,
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (!hasCameraPermission) {
-            launchCameraPermissionPrompt()
-        }
-
         setContent {
             ArDroneWarsTheme {
-                GameScreen(
-                    hasCameraPermission = hasCameraPermission,
-                    permanentlyDenied = permanentlyDenied,
-                    supportsGlEs3 = supportsGlEs3,
-                    orientationTracker = orientationTracker,
-                    soundEngine = soundEngine,
-                    haptics = haptics,
-                    onRetryPermission = { launchCameraPermissionPrompt() },
-                    onOpenSettings = { openAppSettings() },
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (route) {
+                        AppRoute.HOME -> {
+                            HomeScreen(
+                                soundEnabled = gameSettings.soundEnabled,
+                                supportsGlEs3 = supportsGlEs3,
+                                onPlay = { enterGame() },
+                                onOpenSettings = { showSettings = true },
+                                onToggleSound = {
+                                    updateSettings(gameSettings.copy(soundEnabled = !gameSettings.soundEnabled))
+                                },
+                            )
+                        }
+                        AppRoute.GAME -> {
+                            GameScreen(
+                                hasCameraPermission = hasCameraPermission,
+                                permanentlyDenied = permanentlyDenied,
+                                supportsGlEs3 = supportsGlEs3,
+                                orientationTracker = orientationTracker,
+                                soundEngine = soundEngine,
+                                haptics = haptics,
+                                settings = gameSettings,
+                                settingsOpen = showSettings,
+                                onRetryPermission = { launchCameraPermissionPrompt() },
+                                onOpenAppSettings = { openAppSettings() },
+                                onOpenSettings = { showSettings = true },
+                                onToggleSound = {
+                                    updateSettings(gameSettings.copy(soundEnabled = !gameSettings.soundEnabled))
+                                },
+                                onGoHome = {
+                                    showSettings = false
+                                    orientationTracker.stop()
+                                    soundEngine.setBuzzMuted(true)
+                                    route = AppRoute.HOME
+                                },
+                            )
+                        }
+                    }
+
+                    if (showSettings) {
+                        BackHandler { showSettings = false }
+                        SettingsOverlay(
+                            settings = gameSettings,
+                            onSettingsChanged = { updateSettings(it) },
+                            onResetDefaults = { updateSettings(GameSettings()) },
+                            onClose = { showSettings = false },
+                        )
+                    }
+                }
             }
         }
     }
@@ -91,6 +148,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        soundEngine.start()
         val grantedNow = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA,
@@ -98,8 +156,9 @@ class MainActivity : ComponentActivity() {
         hasCameraPermission = grantedNow
         if (grantedNow) {
             permanentlyDenied = false
-            orientationTracker.start()
-            soundEngine.start()
+            if (route == AppRoute.GAME) {
+                orientationTracker.start()
+            }
         }
     }
 
@@ -117,6 +176,34 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
+    }
+
+    private fun enterGame() {
+        showSettings = false
+        route = AppRoute.GAME
+        val grantedNow = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = grantedNow
+        if (grantedNow) {
+            permanentlyDenied = false
+            orientationTracker.start()
+        } else {
+            launchCameraPermissionPrompt()
+        }
+    }
+
+    private fun updateSettings(next: GameSettings) {
+        val clean = next.clamped()
+        gameSettings = clean
+        settingsStore.save(clean)
+        applyAudioSettings(clean)
+    }
+
+    private fun applyAudioSettings(settings: GameSettings) {
+        soundEngine.setMasterVolume(settings.volume)
+        soundEngine.setMuted(!settings.soundEnabled)
     }
 
     private fun launchCameraPermissionPrompt() {

@@ -32,7 +32,12 @@ class DroneWorldRenderer(
 
     @Volatile
     private var baseVerticalFovDeg: Float = 55f
+    @Volatile
+    private var fovTrimDeg: Float = 0f
     private var currentFovDeg: Float = 55f
+    private var cachedBaseFov = -1f
+    private var cachedBaseHalfTan = 0.5f
+    private var cachedScopedFov = 25f
 
     private var meshProgramId = 0
     private var uMvpLoc = -1
@@ -71,6 +76,10 @@ class DroneWorldRenderer(
 
     fun setVerticalFovDegrees(fovDeg: Float) {
         baseVerticalFovDeg = fovDeg.coerceIn(10f, 150f)
+    }
+
+    fun setFovTrimDegrees(trimDeg: Float) {
+        fovTrimDeg = trimDeg.coerceIn(-15f, 15f)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -128,17 +137,19 @@ class DroneWorldRenderer(
 
         val snapshot = orientationTracker.snapshot
         val trackingActive = snapshot.status !is SensorStatus.NoGyroscope
+        val paused = simulation.isPaused()
         val scoped = simulation.isScoped()
 
-        // Smooth 2.5x synchronized FOV zoom (camera PreviewView scales by exact tan/tan ratio).
-        val baseHalfTan = tan(Math.toRadians(baseVerticalFovDeg * 0.5)).toFloat().coerceAtLeast(0.05f)
-        val scopedFovDeg = Math.toDegrees(
-            2.0 * atan((baseHalfTan / DroneSimulationConstants.SCOPE_ZOOM_FACTOR).toDouble())
-        ).toFloat()
-        val targetFov = if (scoped) scopedFovDeg else baseVerticalFovDeg
+        val effectiveBaseFov = (baseVerticalFovDeg + fovTrimDeg).coerceIn(15f, 150f)
+        if (effectiveBaseFov != cachedBaseFov) {
+            cachedBaseFov = effectiveBaseFov
+            cachedBaseHalfTan = tan((effectiveBaseFov * 0.5f) * DEG_TO_RAD).coerceAtLeast(0.05f)
+            cachedScopedFov = (2.0 * atan((cachedBaseHalfTan / DroneSimulationConstants.SCOPE_ZOOM_FACTOR).toDouble())).toFloat() * RAD_TO_DEG
+        }
+        val targetFov = if (scoped) cachedScopedFov else effectiveBaseFov
         currentFovDeg += (targetFov - currentFovDeg) * min(1f, dtSec * 14f)
-        val currentHalfTan = tan(Math.toRadians(currentFovDeg * 0.5)).toFloat().coerceAtLeast(0.05f)
-        val zoomRatio = (baseHalfTan / currentHalfTan).coerceIn(1f, DroneSimulationConstants.SCOPE_ZOOM_FACTOR + 0.05f)
+        val currentHalfTan = tan((currentFovDeg * 0.5f) * DEG_TO_RAD).coerceAtLeast(0.05f)
+        val zoomRatio = (cachedBaseHalfTan / currentHalfTan).coerceIn(1f, DroneSimulationConstants.SCOPE_ZOOM_FACTOR + 0.05f)
 
         simulation.updateCameraZoomTelemetry(zoomRatio, weaponRenderer.getRecoilAmount())
 
@@ -161,9 +172,11 @@ class DroneWorldRenderer(
         GLES30.glUniform3f(uLightDirLoc, 0.48f, 0.80f, 0.36f)
 
         val drones = simulation.drones
+        var anyVisible = false
         for (i in drones.indices) {
             val d = drones[i]
             if (!d.visible) continue
+            anyVisible = true
             drawDrone(d)
         }
 
@@ -171,7 +184,7 @@ class DroneWorldRenderer(
         for (i in shots.indices) {
             val s = shots[i]
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, s.pos.x, s.pos.y, s.pos.z)
+            Matrix.translateM(modelMatrix, 0, s.px, s.py, s.pz)
             Matrix.scaleM(modelMatrix, 0, 0.065f, 0.065f, 0.065f)
             drawPart(
                 sphereMesh,
@@ -183,18 +196,20 @@ class DroneWorldRenderer(
         }
 
         // Draw world-space billboarded health bars above visible drones.
-        GLES30.glDisable(GLES30.GL_CULL_FACE)
-        snapshot.cameraToWorld.toRotationMatrix4(billboardRoot)
-        for (i in drones.indices) {
-            val d = drones[i]
-            if (!d.visible || d.renderScale < 0.08f) continue
-            drawHealthBar(d)
+        if (anyVisible) {
+            GLES30.glDisable(GLES30.GL_CULL_FACE)
+            snapshot.cameraToWorld.toRotationMatrix4(billboardRoot)
+            for (i in drones.indices) {
+                val d = drones[i]
+                if (!d.visible || d.renderScale < 0.08f) continue
+                drawHealthBar(d)
+            }
+            GLES30.glEnable(GLES30.GL_CULL_FACE)
         }
-        GLES30.glEnable(GLES30.GL_CULL_FACE)
 
-        // Draw additive GPU particle cloud (warp-in, smoke, charge sparks, tracers, explosions).
+        // Draw additive GPU particle cloud (frozen when paused).
         particleSystem.updateAndDraw(
-            dt = dtSec,
+            dt = if (paused) 0f else dtSec,
             vpMatrix = vpMatrix,
             viewportHeight = viewportHeight,
             vFovDeg = currentFovDeg,
@@ -202,7 +217,7 @@ class DroneWorldRenderer(
 
         // Draw 3D right hand + PBR Desert Eagle + muzzle flash + shell casings in camera space.
         weaponRenderer.updateAndDraw(
-            dt = dtSec,
+            dt = if (paused) 0f else dtSec,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
             camFovDeg = currentFovDeg,
@@ -218,12 +233,12 @@ class DroneWorldRenderer(
         val bg = (kind.bodyG + flash * (0.95f - kind.bodyG)).coerceIn(0f, 1f)
         val bb = (kind.bodyB + flash * (0.85f - kind.bodyB)).coerceIn(0f, 1f)
 
-        val yawDeg = Math.toDegrees(atan2(-d.pos.x.toDouble(), -d.pos.z.toDouble())).toFloat()
-        val warpDeg = Math.toDegrees(d.warpSpinAngle.toDouble()).toFloat()
-        val flinchDeg = Math.toDegrees((d.flinchSec * 3.0f).toDouble()).toFloat()
+        val yawDeg = atan2(-d.px.toDouble(), -d.pz.toDouble()).toFloat() * RAD_TO_DEG
+        val warpDeg = d.warpSpinAngle * RAD_TO_DEG
+        val flinchDeg = (d.flinchSec * 3.0f) * RAD_TO_DEG
 
         Matrix.setIdentityM(droneRoot, 0)
-        Matrix.translateM(droneRoot, 0, d.pos.x, d.pos.y, d.pos.z)
+        Matrix.translateM(droneRoot, 0, d.px, d.py, d.pz)
         Matrix.rotateM(droneRoot, 0, yawDeg + warpDeg, 0f, 1f, 0f)
         Matrix.rotateM(droneRoot, 0, flinchDeg, 0f, 0f, 1f)
         Matrix.scaleM(droneRoot, 0, d.renderScale, d.renderScale, d.renderScale)
@@ -257,12 +272,12 @@ class DroneWorldRenderer(
         drawPart(thickRingMesh, modelMatrix, 0.15f, 0.16f, 0.18f, 0f, 0f, 0f, 0.85f)
 
         val armCount = kind.rotorCount
-        val rotorSpinDeg = Math.toDegrees(d.rotorAngle.toDouble()).toFloat()
+        val rotorSpinDeg = d.rotorAngle * RAD_TO_DEG
         for (n in 0 until armCount) {
             val q = ((n + 0.5f) * (2f * PI.toFloat()) / armCount)
             val cosQ = cos(q); val sinQ = sin(q)
             val tipX = cosQ * 0.50f; val tipZ = sinQ * 0.50f
-            val armDeg = Math.toDegrees((-q).toDouble()).toFloat()
+            val armDeg = (-q) * RAD_TO_DEG
 
             Matrix.setIdentityM(partMatrix, 0)
             Matrix.translateM(partMatrix, 0, tipX * 0.5f, 0.02f, tipZ * 0.5f)
@@ -324,13 +339,13 @@ class DroneWorldRenderer(
             drawPart(ringMesh, modelMatrix, kind.eyeR * 0.4f, kind.eyeG * 0.4f, kind.eyeB * 0.4f, kind.eyeR * eg, kind.eyeG * eg, kind.eyeB * eg, 0.2f)
 
             Matrix.setIdentityM(partMatrix, 0)
-            Matrix.rotateM(partMatrix, 0, Math.toDegrees(d.ringAngleX.toDouble()).toFloat(), 1f, 0f, 0f)
+            Matrix.rotateM(partMatrix, 0, d.ringAngleX * RAD_TO_DEG, 1f, 0f, 0f)
             Matrix.scaleM(partMatrix, 0, 0.62f, 0.62f, 0.24f)
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(ringMesh, modelMatrix, kind.eyeR * 0.4f, kind.eyeG * 0.4f, kind.eyeB * 0.4f, kind.eyeR * 1.3f, kind.eyeG * 1.3f, kind.eyeB * 1.3f, 0.1f)
 
             Matrix.setIdentityM(partMatrix, 0)
-            Matrix.rotateM(partMatrix, 0, Math.toDegrees(d.ringAngleY.toDouble()).toFloat(), 0f, 1f, 0f)
+            Matrix.rotateM(partMatrix, 0, d.ringAngleY * RAD_TO_DEG, 0f, 1f, 0f)
             Matrix.scaleM(partMatrix, 0, 0.72f, 0.72f, 0.22f)
             Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
             drawPart(ringMesh, modelMatrix, kind.eyeR * 0.4f, kind.eyeG * 0.4f, kind.eyeB * 0.4f, kind.eyeR * 1.3f, kind.eyeG * 1.3f, kind.eyeB * 1.3f, 0.1f)
@@ -344,9 +359,9 @@ class DroneWorldRenderer(
         val offsetY = 0.42f * d.renderScale
 
         System.arraycopy(billboardRoot, 0, barMatrix, 0, 16)
-        barMatrix[12] = d.pos.x
-        barMatrix[13] = d.pos.y + offsetY
-        barMatrix[14] = d.pos.z
+        barMatrix[12] = d.px
+        barMatrix[13] = d.py + offsetY
+        barMatrix[14] = d.pz
 
         Matrix.setIdentityM(partMatrix, 0)
         Matrix.scaleM(partMatrix, 0, barW, barH, 1f)
@@ -386,6 +401,8 @@ class DroneWorldRenderer(
     }
 
     companion object {
+        private const val RAD_TO_DEG = 57.29578f
+        private const val DEG_TO_RAD = 0.017453292f
         private const val LIT_VERT = """#version 300 es
 precision highp float;
 

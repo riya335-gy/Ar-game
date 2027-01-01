@@ -45,9 +45,12 @@ class SoundEngine {
 
     @Volatile private var masterVolume: Float = 0.70f
     @Volatile private var muted: Boolean = false
+    @Volatile private var buzzMuted: Boolean = false
     @Volatile private var released: Boolean = false
     @Volatile private var active: Boolean = false
     @Volatile private var initialized: Boolean = false
+    private val lastLeft = FloatArray(DroneKind.entries.size) { -1f }
+    private val lastRight = FloatArray(DroneKind.entries.size) { -1f }
 
     // One-shot banks (small round-robin pools for overlap without clipping).
     private var shotPool: TrackPool? = null
@@ -218,6 +221,21 @@ class SoundEngine {
 
     fun isMuted(): Boolean = muted
 
+    fun setBuzzMuted(isBuzzMuted: Boolean) {
+        buzzMuted = isBuzzMuted
+        if (isBuzzMuted) {
+            try {
+                for (i in DroneKind.entries.indices) {
+                    val kind = DroneKind.entries[i]
+                    buzzTracks[kind]?.let { setTrackStereoGain(it, 0f, 0f) }
+                    lastLeft[i] = 0f
+                    lastRight[i] = 0f
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun playGunshot() = shotPool?.play(effectiveGain(0.95f))
 
     fun playEmptyClick() = emptyPool?.play(effectiveGain(0.65f))
@@ -252,23 +270,65 @@ class SoundEngine {
      */
     fun updateSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {
         if (!initialized || !active || released) return
-        val master = effectiveGain(1f)
+        val master = if (muted || buzzMuted) 0f else effectiveGain(1f)
         try {
             for (kind in DroneKind.entries) {
+                val idx = kind.ordinal
                 val track = buzzTracks[kind] ?: continue
                 val pair = gainByKind[kind]
+                val left: Float
+                val right: Float
                 if (pair == null || master <= 0.001f) {
-                    setTrackStereoGain(track, 0f, 0f)
+                    left = 0f
+                    right = 0f
                 } else {
                     val vol = (pair.first * master * 0.42f).coerceIn(0f, 1f)
                     val pan = pair.second.coerceIn(-1f, 1f)
-                    val left = vol * (if (pan > 0f) 1f - pan * 0.72f else 1f)
-                    val right = vol * (if (pan < 0f) 1f + pan * 0.72f else 1f)
+                    left = vol * (if (pan > 0f) 1f - pan * 0.72f else 1f)
+                    right = vol * (if (pan < 0f) 1f + pan * 0.72f else 1f)
+                }
+                if (kotlin.math.abs(left - lastLeft[idx]) > 0.015f ||
+                    kotlin.math.abs(right - lastRight[idx]) > 0.015f
+                ) {
+                    lastLeft[idx] = left
+                    lastRight[idx] = right
                     setTrackStereoGain(track, left, right)
                 }
             }
         } catch (_: Exception) {
             // Ignore race if Activity destroys AudioTracks while GL thread completes final frame.
+        }
+    }
+
+    /** Zero-allocation spatial buzz update called every frame from the simulation loop. */
+    fun updateSpatialBuzzArrays(gains: FloatArray, pans: FloatArray) {
+        if (!initialized || !active || released) return
+        val master = if (muted || buzzMuted) 0f else effectiveGain(1f)
+        try {
+            for (kind in DroneKind.entries) {
+                val idx = kind.ordinal
+                val track = buzzTracks[kind] ?: continue
+                val g = gains[idx]
+                val left: Float
+                val right: Float
+                if (g <= 0.001f || master <= 0.001f) {
+                    left = 0f
+                    right = 0f
+                } else {
+                    val vol = (g * master * 0.42f).coerceIn(0f, 1f)
+                    val pan = pans[idx].coerceIn(-1f, 1f)
+                    left = vol * (if (pan > 0f) 1f - pan * 0.72f else 1f)
+                    right = vol * (if (pan < 0f) 1f + pan * 0.72f else 1f)
+                }
+                if (kotlin.math.abs(left - lastLeft[idx]) > 0.015f ||
+                    kotlin.math.abs(right - lastRight[idx]) > 0.015f
+                ) {
+                    lastLeft[idx] = left
+                    lastRight[idx] = right
+                    setTrackStereoGain(track, left, right)
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
