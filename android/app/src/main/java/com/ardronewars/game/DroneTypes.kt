@@ -277,8 +277,8 @@ interface GameAudioSink {
 
 object DroneSimulationConstants {
     const val SECTOR_COUNT = 6
-    const val SECTOR_RAD = (Math.PI / 3.0).toFloat()
-    const val TWO_PI = (Math.PI * 2.0).toFloat()
+    const val SECTOR_RAD = 1.0471976f // PI / 3
+    const val TWO_PI = 6.2831855f // 2 * PI
     const val MAX_PLAYER_HP = 500
     const val MAG_SIZE = 25
     const val INITIAL_SPARE_AMMO = 200
