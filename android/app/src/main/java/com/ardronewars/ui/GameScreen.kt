@@ -133,9 +133,11 @@ fun GameScreen(
             override fun onScopeChanged(scoped: Boolean) = soundEngine.playScope(scoped)
             override fun onHit() = soundEngine.playHit()
             override fun onEnemyFire() = soundEngine.playDroneFire()
+            override fun onNearMiss() = soundEngine.playNearMiss()
             override fun onExplosion() = soundEngine.playExplosion()
             override fun onHurt() = haptics.hurt()
             override fun onGameOver() = soundEngine.playGameOver()
+            override fun onBossCharge(level: Float, pan: Float) = soundEngine.updateBossCharge(level, pan)
             override fun onSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {
                 soundEngine.updateSpatialBuzz(gainByKind)
             }
@@ -195,9 +197,10 @@ fun GameScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Layer 2b: Machined metal red-dot scope ring overlay (camera stays visible outside ring)
-        if (hud.scoped && hud.phase == GamePhase.PLAYING) {
+        // Layer 2b: Smooth 0.55 s cinematic machined metal scope ring (camera stays visible outside ring)
+        if (hud.scopeProgress > 0.01f && hud.phase == GamePhase.PLAYING) {
             ScopeRingOverlay(
+                scopeProgress = hud.scopeProgress,
                 recoil = hud.recoilAmount,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -216,6 +219,27 @@ fun GameScreen(
                             )
                         )
                     )
+            )
+        }
+
+        // Layer 3b: Subtle EVADED micro-feedback on the side where a missed shot streaked past
+        if (hud.evadedFlashAlpha > 0.04f && hud.phase == GamePhase.PLAYING) {
+            val evAlign = when {
+                hud.evadedSide < -0.2f -> Alignment.CenterStart
+                hud.evadedSide > 0.2f -> Alignment.CenterEnd
+                else -> Alignment.TopCenter
+            }
+            Text(
+                text = "EVADED",
+                color = Color(0xFF7BE8FF).copy(alpha = (hud.evadedFlashAlpha * 0.85f).coerceIn(0f, 0.9f)),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.6.sp,
+                modifier = Modifier
+                    .align(evAlign)
+                    .safeDrawingPadding()
+                    .padding(horizontal = 24.dp, vertical = 72.dp),
             )
         }
 
@@ -244,18 +268,21 @@ fun GameScreen(
             }
         }
 
-        // Layer 5: Phase 3 HUD
+        // Layer 5: Tactical HUD
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .padding(14.dp),
         ) {
-            // Center crosshair (hidden while scoped unless flashing a hit marker)
-            if (hud.phase == GamePhase.PLAYING && (!hud.scoped || hud.hitMarkerActive)) {
+            // Center crosshair smoothly crossfades out as red-dot scope ring fades in
+            val crosshairAlpha = if (hud.hitMarkerActive) 1f else (1f - hud.scopeProgress).coerceIn(0f, 1f)
+            if (hud.phase == GamePhase.PLAYING && crosshairAlpha > 0.02f) {
                 CrosshairReticle(
                     hit = hud.hitMarkerActive,
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .alpha(crosshairAlpha),
                 )
             }
 
@@ -792,13 +819,16 @@ private fun ScopeButton(
 
 @Composable
 private fun ScopeRingOverlay(
+    scopeProgress: Float,
     recoil: Float,
     modifier: Modifier = Modifier,
 ) {
     Canvas(
         modifier = modifier.graphicsLayer {
+            alpha = scopeProgress.coerceIn(0f, 1f)
             translationY = -recoil * 16.dp.toPx()
-            val sc = 1f + recoil * 0.04f
+            val settle = 1.18f - 0.18f * scopeProgress.coerceIn(0f, 1f)
+            val sc = settle + recoil * 0.04f
             scaleX = sc
             scaleY = sc
         }

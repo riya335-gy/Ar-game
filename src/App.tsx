@@ -120,34 +120,34 @@ const PHASE_CHECKLISTS: Record<
   ],
   'phase4-5': [
     {
-      id: 'home_desert',
-      title: 'Animated desert Home screen & preview',
+      id: 'particle_drones',
+      title: 'GPU particle-cloud drones & Home preview',
       detail:
-        'Launch fresh and confirm the sunlit desert sky, undulating dunes, hovering 3D drone, and floating Desert Eagle render smoothly before camera permission is requested.',
+        'Confirm both gameplay drones and the desert Home screen preview render as pure dual-pass particle clouds (zero solid meshes) with spinning rotors, blinking beacons, dark matte silhouettes, and smooth 60 fps GPU motion.',
     },
     {
-      id: 'settings_persist',
-      title: 'Saved Settings persistence',
+      id: 'five_tiers',
+      title: '5 screen-friendly distance tiers',
       detail:
-        'Adjust Sound, Volume, Fire/Scope/Reload button sizes (0.7×–1.6×), and FOV trim (-15° to +15°). Close and reopen the app to verify every preference persists.',
+        'Verify drones spawn cleanly across Long (~18–22% screen height), Medium (~28–33%), Short (~38–44%), Close (~48–54%), and Very Close (~58–64%) without overflowing your phone screen.',
     },
     {
-      id: 'pause_back',
-      title: 'Pause menu & Back button flow',
+      id: 'damage_accuracy',
+      title: 'Sub-10 damage & distance-based misses',
       detail:
-        'Tap Pause or press hardware Back during play: confirm drones, particles, shots, and drone buzz freeze. Verify Resume, Restart, Settings, and Home all work cleanly.',
+        'Take hits from each drone to confirm Normal deals 3–5, Hexa 7–8, Guard 8–10, and Boss 7–10 max. Confirm distant shots miss more often (35%→75% accuracy), streaking past the edge with an EVADED cue.',
     },
     {
-      id: 'gameover_nav',
-      title: 'Game Over & Home navigation',
+      id: 'boss_charge',
+      title: 'Boss 3–6 s energy charge volley',
       detail:
-        'Let HP reach 0 and confirm Drone Swarm Won shows wave/score/kills plus working Restart and Home buttons.',
+        'Reach Wave 3 and watch the Boss pull shell particles inward, spin its 3 halos faster, play a rising charge hum, and fill its charge bar for 3–6 seconds before firing a 7–10 damage plasma bolt.',
     },
     {
-      id: 'perf_60fps',
-      title: '60 fps stability & multi-touch',
+      id: 'smooth_scope',
+      title: 'Smooth 0.55 s cinematic sniper scope',
       detail:
-        'Play Waves 1–3 including Boss and explosions while firing scoped. Verify smooth frame pacing, zero audio stutter, and responsive scaled touch buttons.',
+        'Tap or hold SCOPE and confirm camera zoom, 3D FOV, metal ring scale/fade (1.18×→1.0×), gun tuck/fade, and crosshair crossfade animate together over 0.55 s with zero black sidebars.',
     },
   ],
 };
@@ -186,7 +186,7 @@ const ROADMAP = [
     key: 'phase4-5' as BuildPhase | null,
     status: 'Included in Phase 4–5',
     scope:
-      'Zero-allocation hot simulation loop, quaternion rotateInto helpers, AudioTrack Binder IPC deadband, particle early-out, cached FOV trig, texture bind cache, and throttled HUD snapshots targeting 60 fps.',
+      '100% GPU-driven particle-cloud drones & spawn-once FX ring buffer (zero CPU particle loops), 5 screen-friendly tiers, sub-10 damage, 35–75% distance accuracy, 3–6 s Boss energy charge, 0.55 s cinematic scope, and 60 fps zero-alloc optimizations.',
   },
 ];
 

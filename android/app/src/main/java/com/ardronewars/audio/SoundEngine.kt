@@ -64,10 +64,15 @@ class SoundEngine {
     private var droneFirePool: TrackPool? = null
     private var boomPool: TrackPool? = null
     private var gameOverPool: TrackPool? = null
+    private var nearMissPool: TrackPool? = null
 
-    // Continuous looping ambient wind & spatialized per-type drone buzz tracks.
+    // Continuous looping ambient wind, Boss charge hum & spatialized per-type drone buzz tracks.
     private var windTrack: AudioTrack? = null
+    private var bossChargeTrack: AudioTrack? = null
     private val buzzTracks = HashMap<DroneKind, AudioTrack>(4)
+    private var lastChargeLeft = -1f
+    private var lastChargeRight = -1f
+    private var lastChargeRate = -1f
 
     init {
         synthExecutor.execute {
@@ -122,9 +127,14 @@ class SoundEngine {
                 val f = 320f * exp(-t * 1.05f)
                 saw(f.coerceAtLeast(48f), t) * env(t, 1.3f) * 0.48f
             }
+            val nearMissPcm = synthMono(0.28f, rng) { t, n, lp ->
+                val sweep = sin(PI * (t / 0.28f).coerceIn(0f, 1f)).toFloat()
+                (lp * 2.8f + n * 0.28f * sweep) * sweep * 0.65f
+            }
 
-            // Ambient desert wind loop (2.0 s cross-faded lowpass noise).
+            // Ambient desert wind loop & harmonic Boss energy charge hum loop.
             val windPcm = synthLoopNoise(durationSec = 2.0f, rng = rng)
+            val chargePcm = synthStereoChargeHum(durationSec = 1.0f)
 
             val buzzByKind = HashMap<DroneKind, ShortArray>(4)
             for (kind in DroneKind.entries) {
@@ -150,8 +160,10 @@ class SoundEngine {
             droneFirePool = TrackPool(droneFirePcm, polyphony = 2)
             boomPool = TrackPool(boomPcm, polyphony = 2)
             gameOverPool = TrackPool(gameOverPcm, polyphony = 1)
+            nearMissPool = TrackPool(nearMissPcm, polyphony = 2)
 
             windTrack = createLoopingTrack(windPcm, stereo = false)
+            bossChargeTrack = createLoopingTrack(chargePcm, stereo = true)
             for ((kind, pcm) in buzzByKind) {
                 buzzTracks[kind] = createLoopingTrack(pcm, stereo = true)
             }
@@ -176,6 +188,7 @@ class SoundEngine {
         active = false
         try {
             windTrack?.pause()
+            bossChargeTrack?.pause()
             for (track in buzzTracks.values) {
                 track.pause()
             }
@@ -200,7 +213,9 @@ class SoundEngine {
             droneFirePool?.release()
             boomPool?.release()
             gameOverPool?.release()
+            nearMissPool?.release()
             windTrack?.release()
+            bossChargeTrack?.release()
             for (track in buzzTracks.values) {
                 track.release()
             }
@@ -231,6 +246,9 @@ class SoundEngine {
                     lastLeft[i] = 0f
                     lastRight[i] = 0f
                 }
+                bossChargeTrack?.let { setTrackStereoGain(it, 0f, 0f) }
+                lastChargeLeft = 0f
+                lastChargeRight = 0f
             } catch (_: Exception) {
             }
         }
@@ -260,9 +278,45 @@ class SoundEngine {
 
     fun playDroneFire() = droneFirePool?.play(effectiveGain(0.50f))
 
+    fun playNearMiss() = nearMissPool?.play(effectiveGain(0.58f))
+
     fun playExplosion() = boomPool?.play(effectiveGain(0.95f))
 
     fun playGameOver() = gameOverPool?.play(effectiveGain(0.85f))
+
+    /** Drives the escalating stereo energy-charge hum while a Boss charges its 3-6 s volley. */
+    fun updateBossCharge(level: Float, pan: Float) {
+        if (!initialized || !active || released) return
+        val track = bossChargeTrack ?: return
+        val master = if (muted || buzzMuted) 0f else effectiveGain(1f)
+        val clamped = level.coerceIn(0f, 1f)
+        val left: Float
+        val right: Float
+        if (clamped <= 0.005f || master <= 0.001f) {
+            left = 0f
+            right = 0f
+        } else {
+            val vol = (master * (0.16f + 0.48f * clamped * clamped)).coerceIn(0f, 1f)
+            val p = pan.coerceIn(-1f, 1f)
+            left = vol * (if (p > 0f) 1f - p * 0.72f else 1f)
+            right = vol * (if (p < 0f) 1f + p * 0.72f else 1f)
+        }
+        try {
+            if (kotlin.math.abs(left - lastChargeLeft) > 0.015f ||
+                kotlin.math.abs(right - lastChargeRight) > 0.015f
+            ) {
+                lastChargeLeft = left
+                lastChargeRight = right
+                setTrackStereoGain(track, left, right)
+            }
+            val targetRate = (SAMPLE_RATE * (0.72f + 1.05f * clamped)).toInt()
+            if (clamped > 0.01f && kotlin.math.abs(targetRate - lastChargeRate) > 350) {
+                lastChargeRate = targetRate
+                track.playbackRate = targetRate
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     /**
      * Updates spatial stereo buzz for each drone type based on nearest visible drone.
@@ -337,6 +391,9 @@ class SoundEngine {
             windTrack?.let {
                 if (it.playState != AudioTrack.PLAYSTATE_PLAYING) it.play()
             }
+            bossChargeTrack?.let {
+                if (it.playState != AudioTrack.PLAYSTATE_PLAYING) it.play()
+            }
             for (track in buzzTracks.values) {
                 if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
             }
@@ -350,6 +407,7 @@ class SoundEngine {
         try {
             windTrack?.setVolume(wGain)
             if (muted) {
+                bossChargeTrack?.let { setTrackStereoGain(it, 0f, 0f) }
                 for (track in buzzTracks.values) {
                     setTrackStereoGain(track, 0f, 0f)
                 }
@@ -468,6 +526,20 @@ class SoundEngine {
             val buzz = (saw(freqHz, t) + saw(freqHz + 2f, t) + saw(freqHz * 2f, t) * 0.5f) *
                 (0.65f + 0.35f * sine(28f, t)) * 0.22f
             val sample = (buzz.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+            out[i * 2] = sample
+            out[i * 2 + 1] = sample
+        }
+        return out
+    }
+
+    private fun synthStereoChargeHum(durationSec: Float): ShortArray {
+        val frames = max(1, (SAMPLE_RATE * durationSec).toInt())
+        val out = ShortArray(frames * 2)
+        for (i in 0 until frames) {
+            val t = i.toFloat() / SAMPLE_RATE
+            val mod = 0.72f + 0.28f * sine(14f, t)
+            val hum = (sine(110f, t) * 0.45f + triangle(220f, t) * 0.30f + saw(165f, t) * 0.16f + sine(330f, t) * 0.12f) * mod * 0.55f
+            val sample = (hum.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
             out[i * 2] = sample
             out[i * 2 + 1] = sample
         }

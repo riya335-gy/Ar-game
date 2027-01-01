@@ -170,7 +170,7 @@ class WeaponRenderer(
         viewportWidth: Int,
         viewportHeight: Int,
         camFovDeg: Float,
-        scoped: Boolean,
+        scopeFactor: Float,
         reloading: Boolean,
     ) {
         recoil *= exp(-9.0f * dt)
@@ -201,7 +201,10 @@ class WeaponRenderer(
         val aspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
         Matrix.perspectiveM(weaponProj, 0, camFovDeg, aspect, 0.04f, 10f)
 
-        // Always draw flying brass shells even right after toggling scope.
+        val scopedHide = scopeFactor >= 0.48f
+        val weaponAlpha = (1f - (scopeFactor / 0.48f)).coerceIn(0f, 1f)
+        val useBlendForGun = weaponAlpha < 0.995f
+
         GLES30.glUseProgram(pbrProgramId)
         boundTex.fill(-1)
         bindTexture(0, uAlbedoTexLoc, textures.grimeTexId)
@@ -209,12 +212,12 @@ class WeaponRenderer(
         bindTexture(2, uNormalTexLoc, textures.metalNormalTexId)
         bindTexture(3, uSkyTexLoc, textures.skyEnvTexId)
 
-        val muzzleLightOn = flashTimer > 0f && !scoped
+        val muzzleLightOn = flashTimer > 0f && !scopedHide
         muzzleWorldCam[0] = 0.20f
         muzzleWorldCam[1] = -0.06f + recoil * 0.04f
         muzzleWorldCam[2] = -0.92f
         GLES30.glUniform3f(uMuzzleLightPosLoc, muzzleWorldCam[0], muzzleWorldCam[1], muzzleWorldCam[2])
-        GLES30.glUniform1f(uMuzzleIntensityLoc, if (muzzleLightOn) 3.8f else 0f)
+        GLES30.glUniform1f(uMuzzleIntensityLoc, if (muzzleLightOn) 3.8f * weaponAlpha else 0f)
 
         for (i in shells.indices) {
             val s = shells[i]
@@ -226,29 +229,35 @@ class WeaponRenderer(
             drawPbr(cylinderMesh, modelMatrix, 0.85f, 0.65f, 0.24f, 1.0f, 0.28f, 0f, 0f, 0f, 0.35f, 1f)
         }
 
-        if (scoped) return
+        if (scopedHide) return
 
         // Compensate weapon scale to remain framed consistently across varied phone camera FOVs.
         val k = (tan((camFovDeg * 0.5f) * DEG_TO_RAD) / 0.5206f).coerceIn(0.65f, 1.6f)
         val reloadDrop = if (reloading) 0.095f else 0f
         val reloadRollDeg = if (reloading) 38f else 0f
+        val tuckT = (scopeFactor / 0.48f).coerceIn(0f, 1f)
         val kickPitchDeg = Math.toDegrees((recoil * 0.55f).toDouble()).toFloat()
 
         Matrix.setIdentityM(gunRoot, 0)
         Matrix.translateM(
             gunRoot, 0,
-            0.20f * k,
-            (-0.135f + recoil * 0.025f - reloadDrop) * k,
-            -0.55f + recoil * 0.12f,
+            (0.20f - tuckT * 0.14f) * k,
+            (-0.135f - tuckT * 0.18f + recoil * 0.025f - reloadDrop) * k,
+            -0.55f + recoil * 0.12f - tuckT * 0.08f,
         )
-        Matrix.rotateM(gunRoot, 0, 5.2f, 0f, 1f, 0f)
-        Matrix.rotateM(gunRoot, 0, kickPitchDeg, 1f, 0f, 0f)
+        Matrix.rotateM(gunRoot, 0, 5.2f * (1f - tuckT), 0f, 1f, 0f)
+        Matrix.rotateM(gunRoot, 0, kickPitchDeg - tuckT * 10f, 1f, 0f, 0f)
         Matrix.rotateM(gunRoot, 0, reloadRollDeg, 0f, 0f, 1f)
         Matrix.scaleM(gunRoot, 0, k, k, k)
 
+        if (useBlendForGun) {
+            GLES30.glEnable(GLES30.GL_BLEND)
+            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        }
+
         // Slide assembly (blows back on every shot!)
         val slideBlowback = recoil * 0.070f
-        drawGunGeometry(slideBlowback = slideBlowback)
+        drawGunGeometry(slideBlowback = slideBlowback, alpha = weaponAlpha)
 
         // Slide serrations (5 dark ribs on rear slide)
         for (i in 0 until 5) {
@@ -256,11 +265,11 @@ class WeaponRenderer(
             Matrix.translateM(partLocal, 0, 0f, 0.045f, 0.05f + i * 0.012f)
             Matrix.scaleM(partLocal, 0, 0.068f, 0.048f, 0.005f)
             Matrix.multiplyMM(modelMatrix, 0, slideRoot, 0, partLocal, 0)
-            drawPbr(boxMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.4f, 1f)
+            drawPbr(boxMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.4f, weaponAlpha)
         }
 
         // Fixed steel lower frame
-        drawPbr(frameMesh, gunRoot, 0.80f, 0.82f, 0.85f, 0.94f, 0.42f, 0f, 0f, 0f, 0.60f, 1f)
+        drawPbr(frameMesh, gunRoot, 0.80f, 0.82f, 0.85f, 0.94f, 0.42f, 0f, 0f, 0f, 0.60f, weaponAlpha)
 
         // Barrel bore muzzle (dark recessed cylinder)
         Matrix.setIdentityM(partLocal, 0)
@@ -268,7 +277,7 @@ class WeaponRenderer(
         Matrix.rotateM(partLocal, 0, 90f, 1f, 0f, 0f)
         Matrix.scaleM(partLocal, 0, 0.015f, 0.020f, 0.015f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(cylinderMesh, modelMatrix, 0.12f, 0.13f, 0.15f, 0.82f, 0.62f, 0f, 0f, 0f, 0.4f, 1f)
+        drawPbr(cylinderMesh, modelMatrix, 0.12f, 0.13f, 0.15f, 0.82f, 0.62f, 0f, 0f, 0f, 0.4f, weaponAlpha)
 
         // Trigger guard torus & trigger blade
         Matrix.setIdentityM(partLocal, 0)
@@ -276,30 +285,30 @@ class WeaponRenderer(
         Matrix.rotateM(partLocal, 0, 90f, 0f, 1f, 0f)
         Matrix.scaleM(partLocal, 0, 0.033f, 0.033f, 0.030f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(torusMesh, modelMatrix, 0.78f, 0.80f, 0.83f, 0.92f, 0.42f, 0f, 0f, 0f, 0.45f, 1f)
+        drawPbr(torusMesh, modelMatrix, 0.78f, 0.80f, 0.83f, 0.92f, 0.42f, 0f, 0f, 0f, 0.45f, weaponAlpha)
 
         Matrix.setIdentityM(partLocal, 0)
         Matrix.translateM(partLocal, 0, 0f, -0.045f, -0.040f)
         Matrix.scaleM(partLocal, 0, 0.008f, 0.040f, 0.008f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(boxMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.35f, 1f)
+        drawPbr(boxMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.35f, weaponAlpha)
 
         // Red dot sight mount base & outer shroud tube
         Matrix.setIdentityM(partLocal, 0)
         Matrix.translateM(partLocal, 0, 0f, 0.099f, 0f)
         Matrix.scaleM(partLocal, 0, 0.024f, 0.022f, 0.052f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(cylinderMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.55f, 1f)
+        drawPbr(cylinderMesh, modelMatrix, 0.16f, 0.17f, 0.19f, 0.85f, 0.55f, 0f, 0f, 0f, 0.55f, weaponAlpha)
 
         Matrix.setIdentityM(partLocal, 0)
         Matrix.translateM(partLocal, 0, 0f, 0.133f, 0f)
         Matrix.scaleM(partLocal, 0, 0.030f, 0.030f, 0.088f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(torusMesh, modelMatrix, 0.14f, 0.15f, 0.18f, 0.88f, 0.48f, 0f, 0f, 0f, 0.45f, 1f)
+        drawPbr(torusMesh, modelMatrix, 0.14f, 0.15f, 0.18f, 0.88f, 0.48f, 0f, 0f, 0f, 0.45f, weaponAlpha)
 
         // Knurled rubber grip
         bindTexture(2, uNormalTexLoc, textures.knurlNormalTexId)
-        drawPbr(gripMesh, gunRoot, 0.11f, 0.11f, 0.12f, 0.0f, 0.92f, 0f, 0f, 0f, 0.85f, 1f)
+        drawPbr(gripMesh, gunRoot, 0.11f, 0.11f, 0.12f, 0.0f, 0.92f, 0f, 0f, 0f, 0.85f, weaponAlpha)
 
         // Right hand + fingers + thumb + wrist + olive tactical sleeve
         bindTexture(1, uRoughTexLoc, textures.organicNoiseTexId)
@@ -310,7 +319,7 @@ class WeaponRenderer(
         Matrix.translateM(partLocal, 0, 0.028f, -0.10f, 0.085f)
         Matrix.scaleM(partLocal, 0, 0.028f, 0.075f, 0.050f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(sphereMesh, modelMatrix, 0.725f, 0.494f, 0.361f, 0f, 0.68f, 0f, 0f, 0f, 0.25f, 1f)
+        drawPbr(sphereMesh, modelMatrix, 0.725f, 0.494f, 0.361f, 0f, 0.68f, 0f, 0f, 0f, 0.25f, weaponAlpha)
 
         // 3 wrapped fingers around grip
         for (i in 0 until 3) {
@@ -323,25 +332,25 @@ class WeaponRenderer(
                 Vec3(-0.038f, y - 0.004f, z + 0.030f),
             )
             for (j in 0 until 3) {
-                drawLimb(pts[j], pts[j + 1], 0.017f - j * 0.001f, 0.725f, 0.494f, 0.361f, 0.68f)
+                drawLimb(pts[j], pts[j + 1], 0.017f - j * 0.001f, 0.725f, 0.494f, 0.361f, 0.68f, weaponAlpha)
             }
         }
         // Trigger finger
-        drawLimb(Vec3(0.042f, -0.038f, 0.070f), Vec3(0.040f, -0.035f, -0.012f), 0.016f, 0.725f, 0.494f, 0.361f, 0.68f)
-        drawLimb(Vec3(0.040f, -0.035f, -0.012f), Vec3(0.012f, -0.048f, -0.048f), 0.014f, 0.725f, 0.494f, 0.361f, 0.68f)
+        drawLimb(Vec3(0.042f, -0.038f, 0.070f), Vec3(0.040f, -0.035f, -0.012f), 0.016f, 0.725f, 0.494f, 0.361f, 0.68f, weaponAlpha)
+        drawLimb(Vec3(0.040f, -0.035f, -0.012f), Vec3(0.012f, -0.048f, -0.048f), 0.014f, 0.725f, 0.494f, 0.361f, 0.68f, weaponAlpha)
         // Thumb along frame side
-        drawLimb(Vec3(0.025f, -0.055f, 0.110f), Vec3(-0.033f, -0.020f, 0.075f), 0.021f, 0.725f, 0.494f, 0.361f, 0.68f)
-        drawLimb(Vec3(-0.033f, -0.020f, 0.075f), Vec3(-0.036f, -0.008f, 0.020f), 0.016f, 0.725f, 0.494f, 0.361f, 0.68f)
+        drawLimb(Vec3(0.025f, -0.055f, 0.110f), Vec3(-0.033f, -0.020f, 0.075f), 0.021f, 0.725f, 0.494f, 0.361f, 0.68f, weaponAlpha)
+        drawLimb(Vec3(-0.033f, -0.020f, 0.075f), Vec3(-0.036f, -0.008f, 0.020f), 0.016f, 0.725f, 0.494f, 0.361f, 0.68f, weaponAlpha)
         // Forearm skin + olive tactical sleeve
-        drawLimb(Vec3(0.025f, -0.140f, 0.110f), Vec3(0.090f, -0.250f, 0.270f), 0.043f, 0.725f, 0.494f, 0.361f, 0.68f)
-        drawLimb(Vec3(0.090f, -0.250f, 0.270f), Vec3(0.220f, -0.450f, 0.560f), 0.064f, 0.290f, 0.322f, 0.196f, 0.94f)
+        drawLimb(Vec3(0.025f, -0.140f, 0.110f), Vec3(0.090f, -0.250f, 0.270f), 0.043f, 0.725f, 0.494f, 0.361f, 0.68f, weaponAlpha)
+        drawLimb(Vec3(0.090f, -0.250f, 0.270f), Vec3(0.220f, -0.450f, 0.560f), 0.064f, 0.290f, 0.322f, 0.196f, 0.94f, weaponAlpha)
 
         // Glowing red dot inside sight housing
         Matrix.setIdentityM(partLocal, 0)
         Matrix.translateM(partLocal, 0, 0f, 0.132f, 0f)
         Matrix.scaleM(partLocal, 0, 0.0029f, 0.0029f, 0.0029f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(sphereMesh, modelMatrix, 1f, 0.12f, 0.06f, 0f, 0.1f, 2.5f, 0.2f, 0.1f, 0f, 1f)
+        drawPbr(sphereMesh, modelMatrix, 1f, 0.12f, 0.06f, 0f, 0.1f, 2.5f, 0.2f, 0.1f, 0f, weaponAlpha)
 
         // Translucent cyan tinted red-dot glass lens
         GLES30.glEnable(GLES30.GL_BLEND)
@@ -352,7 +361,7 @@ class WeaponRenderer(
         Matrix.translateM(partLocal, 0, 0f, 0.133f, 0f)
         Matrix.scaleM(partLocal, 0, 0.027f, 0.027f, 1f)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(discMesh, modelMatrix, 0.40f, 0.80f, 1.0f, 0f, 0.1f, 0.2f, 0.45f, 0.65f, 0f, 0.16f)
+        drawPbr(discMesh, modelMatrix, 0.40f, 0.80f, 1.0f, 0f, 0.1f, 0.2f, 0.45f, 0.65f, 0f, 0.16f * weaponAlpha)
         GLES30.glEnable(GLES30.GL_CULL_FACE)
         GLES30.glDepthMask(true)
 
@@ -409,16 +418,16 @@ class WeaponRenderer(
         Matrix.rotateM(gunRoot, 0, 5f + sin(timeSec * 1.1f) * 3f, 1f, 0f, 0f)
         Matrix.scaleM(gunRoot, 0, 1.12f, 1.12f, 1.12f)
 
-        drawGunGeometry(slideBlowback = 0f)
+        drawGunGeometry(slideBlowback = 0f, alpha = 1f)
         drawGunBodyAndSight()
     }
 
-    private fun drawGunGeometry(slideBlowback: Float) {
+    private fun drawGunGeometry(slideBlowback: Float, alpha: Float) {
         System.arraycopy(gunRoot, 0, slideRoot, 0, 16)
         Matrix.translateM(slideRoot, 0, 0f, 0f, slideBlowback)
         bindTexture(1, uRoughTexLoc, textures.brushedRoughTexId)
         bindTexture(2, uNormalTexLoc, textures.metalNormalTexId)
-        drawPbr(slideMesh, slideRoot, 0.82f, 0.84f, 0.86f, 0.96f, 0.38f, 0f, 0f, 0f, 0.65f, 1f)
+        drawPbr(slideMesh, slideRoot, 0.82f, 0.84f, 0.86f, 0.96f, 0.38f, 0f, 0f, 0f, 0.65f, alpha)
     }
 
     private fun drawGunBodyAndSight() {
@@ -488,6 +497,7 @@ class WeaponRenderer(
     private fun drawLimb(
         a: Vec3, b: Vec3, r: Float,
         cr: Float, cg: Float, cb: Float, rough: Float,
+        alpha: Float = 1f,
     ) {
         val dx = b.x - a.x
         val dy = b.y - a.y
@@ -509,20 +519,20 @@ class WeaponRenderer(
         }
         Matrix.scaleM(partLocal, 0, r, len, r)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(cylinderMesh, modelMatrix, cr, cg, cb, 0f, rough, 0f, 0f, 0f, 0.25f, 1f)
+        drawPbr(cylinderMesh, modelMatrix, cr, cg, cb, 0f, rough, 0f, 0f, 0f, 0.25f, alpha)
 
         // Rounded joint caps at both ends.
         Matrix.setIdentityM(partLocal, 0)
         Matrix.translateM(partLocal, 0, a.x, a.y, a.z)
         Matrix.scaleM(partLocal, 0, r, r, r)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(sphereMesh, modelMatrix, cr, cg, cb, 0f, rough, 0f, 0f, 0f, 0.20f, 1f)
+        drawPbr(sphereMesh, modelMatrix, cr, cg, cb, 0f, rough, 0f, 0f, 0f, 0.20f, alpha)
 
         Matrix.setIdentityM(partLocal, 0)
         Matrix.translateM(partLocal, 0, b.x, b.y, b.z)
         Matrix.scaleM(partLocal, 0, r, r, r)
         Matrix.multiplyMM(modelMatrix, 0, gunRoot, 0, partLocal, 0)
-        drawPbr(sphereMesh, modelMatrix, cr, cg, cb, 0f, rough, 0f, 0f, 0f, 0.20f, 1f)
+        drawPbr(sphereMesh, modelMatrix, cr, cg, cb, 0f, rough, 0f, 0f, 0f, 0.20f, alpha)
     }
 
     private fun drawPbr(

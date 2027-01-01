@@ -7,13 +7,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import com.ardronewars.game.DroneKind
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * Pure Kotlin OpenGL ES 3.0 animated desert background for the Home screen.
  * Renders a sunlit sky gradient dome, undulating dune terrain with horizon haze,
- * a hovering 3D drone with spinning rotors & blinking lights, and the PBR Desert Eagle preview.
+ * a hovering pure GPU particle-cloud drone, and the PBR Desert Eagle preview.
  */
 class HomePreviewRenderer : GLSurfaceView.Renderer {
 
@@ -32,14 +33,10 @@ class HomePreviewRenderer : GLSurfaceView.Renderer {
 
     private var skyQuadVao = 0
     private var duneMesh: GpuMesh? = null
-    private lateinit var hullMesh: GpuMesh
-    private lateinit var sphereMesh: GpuMesh
-    private lateinit var ringMesh: GpuMesh
-    private lateinit var thickRingMesh: GpuMesh
-    private lateinit var boxMesh: GpuMesh
 
     private val textures = ProceduralTextures()
     private val weaponRenderer = WeaponRenderer(textures)
+    private val droneCloudRenderer = DroneCloudRenderer()
 
     private var viewportWidth = 1
     private var viewportHeight = 1
@@ -77,14 +74,9 @@ class HomePreviewRenderer : GLSurfaceView.Renderer {
         uFogAmountLoc = GLES30.glGetUniformLocation(litProgram, "uFogAmount")
 
         duneMesh = buildDesertDunes()
-        hullMesh = MeshLibrary.createSphere(radius = 0.25f, slices = 18, stacks = 12, noiseScale = 0.25f)
-        sphereMesh = MeshLibrary.createSphere(radius = 1f, slices = 12, stacks = 9)
-        ringMesh = MeshLibrary.createTorus(majorR = 1f, tubeR = 0.06f, radialSegs = 8, tubularSegs = 22)
-        thickRingMesh = MeshLibrary.createTorus(majorR = 1f, tubeR = 0.22f, radialSegs = 8, tubularSegs = 18)
-        boxMesh = MeshLibrary.createBox(1f, 1f, 1f)
-
         textures.initGl()
         weaponRenderer.initGl()
+        droneCloudRenderer.initGl()
         lastFrameNs = 0L
     }
 
@@ -140,98 +132,23 @@ class HomePreviewRenderer : GLSurfaceView.Renderer {
     }
 
     private fun drawPreviewDrone() {
-        val hoverX = -0.75f + sin(clockSec * 0.65f) * 0.25f
-        val hoverY = 0.78f + sin(clockSec * 1.25f) * 0.10f
+        val hoverX = -0.82f + sin(clockSec * 0.65f) * 0.25f
+        val hoverY = 0.90f + sin(clockSec * 1.25f) * 0.12f
         val hoverZ = -3.8f
-        val yawDeg = 22f + sin(clockSec * 0.5f) * 14f
+        val yawRad = 0.42f + sin(clockSec * 0.5f) * 0.28f
 
-        Matrix.setIdentityM(droneRoot, 0)
-        Matrix.translateM(droneRoot, 0, hoverX, hoverY, hoverZ)
-        Matrix.rotateM(droneRoot, 0, yawDeg, 0f, 1f, 0f)
-        Matrix.rotateM(droneRoot, 0, sin(clockSec * 0.9f) * 4f, 0f, 0f, 1f)
-        Matrix.scaleM(droneRoot, 0, 1.15f, 1.15f, 1.15f)
-
-        // Hull
-        Matrix.setIdentityM(partMatrix, 0)
-        Matrix.scaleM(partMatrix, 0, 1.0f, 0.55f, 1.15f)
-        Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-        drawPart(hullMesh, modelMatrix, 0.30f, 0.34f, 0.26f, 0f, 0f, 0f, 0.78f, 0.18f)
-
-        // Top dome
-        Matrix.setIdentityM(partMatrix, 0)
-        Matrix.translateM(partMatrix, 0, 0f, 0.10f, 0.02f)
-        Matrix.scaleM(partMatrix, 0, 0.13f, 0.078f, 0.169f)
-        Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-        drawPart(sphereMesh, modelMatrix, 0.15f, 0.17f, 0.20f, 0f, 0f, 0f, 0.85f, 0.15f)
-
-        // Glowing amber eye + bezel
-        val pulse = 1.1f + sin(clockSec * 4.5f) * 0.35f
-        Matrix.setIdentityM(partMatrix, 0)
-        Matrix.translateM(partMatrix, 0, 0f, 0f, 0.28f)
-        Matrix.scaleM(partMatrix, 0, 0.06f, 0.06f, 0.06f)
-        Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-        drawPart(sphereMesh, modelMatrix, 0.4f, 0.2f, 0.05f, 1.0f * pulse, 0.52f * pulse, 0.14f * pulse, 0f, 0f)
-
-        Matrix.setIdentityM(partMatrix, 0)
-        Matrix.translateM(partMatrix, 0, 0f, 0f, 0.27f)
-        Matrix.scaleM(partMatrix, 0, 0.078f, 0.078f, 0.08f)
-        Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-        drawPart(thickRingMesh, modelMatrix, 0.15f, 0.16f, 0.18f, 0f, 0f, 0f, 0.85f, 0.15f)
-
-        // 4 spinning arms & rotors
-        val rotorDeg = (clockSec * 900f) % 360f
-        for (n in 0 until 4) {
-            val q = (n + 0.5f) * (Math.PI.toFloat() * 0.5f)
-            val cosQ = cos(q); val sinQ = sin(q)
-            val tipX = cosQ * 0.50f; val tipZ = sinQ * 0.50f
-            val armDeg = (-q) * 57.29578f
-
-            Matrix.setIdentityM(partMatrix, 0)
-            Matrix.translateM(partMatrix, 0, tipX * 0.5f, 0.02f, tipZ * 0.5f)
-            Matrix.rotateM(partMatrix, 0, armDeg, 0f, 1f, 0f)
-            Matrix.scaleM(partMatrix, 0, 0.52f, 0.036f, 0.044f)
-            Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-            drawPart(boxMesh, modelMatrix, 0.28f, 0.31f, 0.25f, 0f, 0f, 0f, 0.72f, 0.18f)
-
-            Matrix.setIdentityM(partMatrix, 0)
-            Matrix.translateM(partMatrix, 0, tipX, 0.07f, tipZ)
-            Matrix.rotateM(partMatrix, 0, 90f, 1f, 0f, 0f)
-            Matrix.scaleM(partMatrix, 0, 0.15f, 0.15f, 0.19f)
-            Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-            drawPart(ringMesh, modelMatrix, 0.28f, 0.31f, 0.25f, 0f, 0f, 0f, 0.78f, 0.18f)
-
-            Matrix.setIdentityM(partMatrix, 0)
-            Matrix.translateM(partMatrix, 0, tipX, 0.082f, tipZ)
-            Matrix.rotateM(partMatrix, 0, rotorDeg + n * 47f, 0f, 1f, 0f)
-            Matrix.scaleM(partMatrix, 0, 0.25f, 0.012f, 0.038f)
-            Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-            drawPart(boxMesh, modelMatrix, 0.12f, 0.13f, 0.15f, 0f, 0f, 0f, 0.65f, 0.10f)
-        }
-
-        // Dual chin rails
-        for (side in -1..1 step 2) {
-            Matrix.setIdentityM(partMatrix, 0)
-            Matrix.translateM(partMatrix, 0, side * 0.16f, -0.10f, 0.18f)
-            Matrix.scaleM(partMatrix, 0, 0.052f, 0.052f, 0.36f)
-            Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-            drawPart(boxMesh, modelMatrix, 0.16f, 0.17f, 0.20f, 0f, 0f, 0f, 0.85f, 0.15f)
-        }
-
-        // Blinking navigation lamps
-        val leftOn = ((clockSec * 1.5f) % 1f) < 0.5f
-        if (leftOn) {
-            Matrix.setIdentityM(partMatrix, 0)
-            Matrix.translateM(partMatrix, 0, -0.20f, 0.10f, -0.14f)
-            Matrix.scaleM(partMatrix, 0, 0.032f, 0.032f, 0.032f)
-            Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-            drawPart(sphereMesh, modelMatrix, 1f, 0.1f, 0.1f, 1.8f, 0.1f, 0.1f, 0f, 0f)
-        } else {
-            Matrix.setIdentityM(partMatrix, 0)
-            Matrix.translateM(partMatrix, 0, 0.20f, 0.10f, -0.14f)
-            Matrix.scaleM(partMatrix, 0, 0.032f, 0.032f, 0.032f)
-            Matrix.multiplyMM(modelMatrix, 0, droneRoot, 0, partMatrix, 0)
-            drawPart(sphereMesh, modelMatrix, 0.1f, 1f, 0.35f, 0.1f, 1.8f, 0.4f, 0f, 0f)
-        }
+        droneCloudRenderer.drawPreviewDrone(
+            kind = DroneKind.BOSS,
+            px = hoverX,
+            py = hoverY,
+            pz = hoverZ,
+            yawRad = yawRad,
+            scale = 1.25f,
+            vpMatrix = vpMatrix,
+            timeSec = clockSec,
+            viewportHeight = viewportHeight,
+            vFovDeg = 52f,
+        )
     }
 
     private fun drawPart(

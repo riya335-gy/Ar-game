@@ -56,6 +56,7 @@ function detectLanguage(relPath: string): string {
 const PHASE45_ONLY_PATHS = new Set([
   'app/src/main/java/com/ardronewars/settings/GameSettings.kt',
   'app/src/main/java/com/ardronewars/gl/HomePreviewRenderer.kt',
+  'app/src/main/java/com/ardronewars/gl/DroneCloudRenderer.kt',
   'app/src/main/java/com/ardronewars/ui/HomeScreen.kt',
   'app/src/main/java/com/ardronewars/ui/SettingsOverlay.kt',
 ]);
@@ -100,6 +101,7 @@ const PREFERRED_ORDER = [
   'app/src/main/java/com/ardronewars/game/DroneSimulation.kt',
   'app/src/main/java/com/ardronewars/gl/WorldCubeRenderer.kt',
   'app/src/main/java/com/ardronewars/gl/DroneWorldRenderer.kt',
+  'app/src/main/java/com/ardronewars/gl/DroneCloudRenderer.kt',
   'app/src/main/java/com/ardronewars/gl/MeshLibrary.kt',
   'app/src/main/java/com/ardronewars/gl/ParticleSystem.kt',
   'app/src/main/java/com/ardronewars/gl/GlOverlayView.kt',

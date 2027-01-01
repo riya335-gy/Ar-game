@@ -214,7 +214,7 @@ out vec4 fragColor;
 void main() {
     float d = length(gl_PointCoord - vec2(0.5));
     if (d > 0.5) discard;
-    float alpha = smoothstep(0.5, 0.0, d);
+    float alpha = 1.0 - smoothstep(0.0, 0.5, d);
     fragColor = vec4(vTint, alpha);
 }
 """
