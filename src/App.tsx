@@ -10,63 +10,99 @@ import {
 } from 'lucide-react';
 import {
   downloadPhaseZip,
-  KOTLIN_FILE_COUNT,
-  PROJECT_FILES,
-  TOTAL_LINES,
+  getPhaseFiles,
+  type BuildPhase,
   type ProjectFileEntry,
 } from './data/projectFiles';
 
 type ViewTab = 'files' | 'checklist' | 'roadmap';
 
-const PHASE_CHECKLIST = [
-  {
-    id: 'sectors',
-    title: '360° sectors & persistent HP',
-    detail:
-      'Turn around 360° to verify only the facing sector plus one on each side (180°) render. Damage a drone, look away so it hides, turn back, and confirm it kept its exact position and HP.',
-  },
-  {
-    id: 'types',
-    title: 'Drone types, rotors & Boss rings',
-    detail:
-      'Verify Normal (4 rotors), Guard (4 rotors + chin rails), Hexa (6 rotors), and Boss (Wave 3, rotating rings) show spinning rotors, blinking red/green lights, and world-space HP bars.',
-  },
-  {
-    id: 'enemy',
-    title: 'Enemy telegraph & turn-based shots',
-    detail:
-      'Face visible drones without shooting: confirm only one drone fires every ~2 s, its eye glows/charges for ~0.7 s beforehand, and the glowing projectile reaches you in ~1.7 s with a red hurt flash.',
-  },
-  {
-    id: 'fire',
-    title: 'Tap vs hold auto FIRE & damage effects',
-    detail:
-      'Tap FIRE for one shot, hold FIRE for automatic (~0.32 s interval). Confirm ray hits trigger hit marker + yellow damage numbers, smoke below half HP, and particle explosions (+5 spare ammo).',
-  },
-  {
-    id: 'reload',
-    title: 'Reload, wave bonus & Game Over',
-    detail:
-      'Empty the 25-round mag to confirm 0.8 s auto-reload. Clear Wave 1 to confirm +50 spare ammo on Wave 2. Let HP reach 0 to confirm Drone Swarm Won and working Restart.',
-  },
-];
+const PHASE_CHECKLISTS: Record<
+  BuildPhase,
+  { id: string; title: string; detail: string }[]
+> = {
+  phase1: [
+    {
+      id: 'perm',
+      title: 'Camera permission & denial flow',
+      detail:
+        'Deny once to verify instructions and Retry appear. Deny permanently to verify Open App Settings opens system app permissions.',
+    },
+    {
+      id: 'gyro',
+      title: 'Hardware gyroscope enforcement',
+      detail:
+        'On a phone with a gyroscope, sensor readout shows Active (GameRotVec). On a phone without one, an error banner blocks tracking rather than faking it.',
+    },
+    {
+      id: 'lock',
+      title: 'World-locked cube verification',
+      detail:
+        'Aim at a stationary room landmark and tap Recenter. Pan left, right, up, down, and tilt/roll; the 0.85 m cube at 4.5 m stays locked in world space.',
+    },
+    {
+      id: 'fov',
+      title: 'Camera FOV match check',
+      detail:
+        'Slowly sweep the cube from center toward the left and right edges. Its angular motion should match real background objects with zero sliding or swimming.',
+    },
+    {
+      id: 'flip',
+      title: '180° landscape flip',
+      detail:
+        'Rotate the phone between landscape-left (90°) and landscape-right (270°). Both the CameraX preview and OpenGL cube should stay upright and aligned.',
+    },
+  ],
+  phase2: [
+    {
+      id: 'sectors',
+      title: '360° sectors & persistent HP',
+      detail:
+        'Turn around 360° to verify only the facing sector plus one on each side (180°) render. Damage a drone, look away so it hides, turn back, and confirm it kept its exact position and HP.',
+    },
+    {
+      id: 'types',
+      title: 'Drone types, rotors & Boss rings',
+      detail:
+        'Verify Normal (4 rotors), Guard (4 rotors + chin rails), Hexa (6 rotors), and Boss (Wave 3, rotating rings) show spinning rotors, blinking red/green lights, and world-space HP bars.',
+    },
+    {
+      id: 'enemy',
+      title: 'Enemy telegraph & turn-based shots',
+      detail:
+        'Face visible drones without shooting: confirm only one drone fires every ~2 s, its eye glows/charges for ~0.7 s beforehand, and the glowing projectile reaches you in ~1.7 s with a red hurt flash.',
+    },
+    {
+      id: 'fire',
+      title: 'Tap vs hold auto FIRE & damage effects',
+      detail:
+        'Tap FIRE for one shot, hold FIRE for automatic (~0.32 s interval). Confirm ray hits trigger hit marker + yellow damage numbers, smoke below half HP, and particle explosions (+5 spare ammo).',
+    },
+    {
+      id: 'reload',
+      title: 'Reload, wave bonus & Game Over',
+      detail:
+        'Empty the 25-round mag to confirm 0.8 s auto-reload. Clear Wave 1 to confirm +50 spare ammo on Wave 2. Let HP reach 0 to confirm Drone Swarm Won and working Restart.',
+    },
+  ],
+};
 
 const ROADMAP = [
   {
     phase: 'Phase 1',
-    status: 'Included',
+    status: 'Available to download',
     scope:
-      'CameraX full-screen preview, quaternion sensor aiming with display rotation remap, exact camera FOV matching, strict gyroscope check, and permission/retry UI.',
+      'CameraX full-screen preview, quaternion sensor aiming with display rotation remap, exact camera FOV matching, strict gyroscope check, permission/retry UI, and one world-locked OpenGL ES 3.0 cube.',
   },
   {
     phase: 'Phase 2',
-    status: 'Ready for phone test',
+    status: 'Available to download',
     scope:
       'Six 60° sectors (3–4 drones each), visible 180° window, three depth tiers (4.5 m / 8 m / 13 m), off-screen unseen arrows, Normal/Guard/Hexa/Boss drones, warp-in/smoke/explosions, turn-based 2 s enemy fire, and ray-hit shooting.',
   },
   {
     phase: 'Phase 3',
-    status: 'Paused until Phase 2 tested',
+    status: 'Pending',
     scope:
       '3D right hand + PBR Desert Eagle with procedural noise/normal/roughness maps, red dot sight, recoil, slide blowback, shell casings, 2.5× synchronized scope zoom, vibration, and synthesized AudioTrack/SoundPool audio.',
   },
@@ -102,30 +138,47 @@ function formatBytes(bytes: number): string {
 }
 
 export default function App() {
+  const [selectedPhase, setSelectedPhase] = useState<BuildPhase>('phase1');
   const [activeTab, setActiveTab] = useState<ViewTab>('files');
   const [selectedPath, setSelectedPath] = useState<string>(
-    PROJECT_FILES.find((f) => f.fileName === 'DroneSimulation.kt')?.path ??
-      PROJECT_FILES[0]?.path ??
-      '',
+    'app/src/main/java/com/ardronewars/gl/WorldCubeRenderer.kt',
   );
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
 
+  const files = useMemo(() => getPhaseFiles(selectedPhase), [selectedPhase]);
+  const totalLines = useMemo(() => files.reduce((s, f) => s + f.lineCount, 0), [files]);
+  const kotlinCount = useMemo(
+    () => files.filter((f) => f.group === 'Kotlin Source').length,
+    [files],
+  );
+  const checklist = PHASE_CHECKLISTS[selectedPhase];
+
   const selectedFile = useMemo(
-    () => PROJECT_FILES.find((f) => f.path === selectedPath) ?? PROJECT_FILES[0],
-    [selectedPath],
+    () => files.find((f) => f.path === selectedPath) ?? files[0],
+    [files, selectedPath],
   );
 
   const groupedFiles = useMemo(() => {
     const map = new Map<ProjectFileEntry['group'], ProjectFileEntry[]>();
     for (const g of FILE_GROUPS) map.set(g, []);
-    for (const file of PROJECT_FILES) {
+    for (const file of files) {
       map.get(file.group)?.push(file);
     }
     return map;
-  }, []);
+  }, [files]);
+
+  function handlePhaseChange(phase: BuildPhase) {
+    setSelectedPhase(phase);
+    const nextFiles = getPhaseFiles(phase);
+    const preferred =
+      phase === 'phase1'
+        ? nextFiles.find((f) => f.fileName === 'WorldCubeRenderer.kt')
+        : nextFiles.find((f) => f.fileName === 'DroneSimulation.kt');
+    setSelectedPath(preferred?.path ?? nextFiles[0]?.path ?? '');
+  }
 
   async function handleCopy() {
     if (!selectedFile) return;
@@ -138,11 +191,11 @@ export default function App() {
     }
   }
 
-  async function handleDownloadZip() {
+  async function handleDownloadZip(phase: BuildPhase = selectedPhase) {
     setDownloading(true);
     setDownloadError(null);
     try {
-      await downloadPhaseZip();
+      await downloadPhaseZip(phase);
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'Unable to build ZIP archive.');
     } finally {
@@ -154,7 +207,9 @@ export default function App() {
     setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
-  const completedChecks = PHASE_CHECKLIST.filter((c) => checkedIds[c.id]).length;
+  const completedChecks = checklist.filter((c) => checkedIds[c.id]).length;
+  const phaseLabel = selectedPhase === 'phase1' ? 'Phase 1' : 'Phase 2';
+  const folderName = selectedPhase === 'phase1' ? 'ARDroneWars-Phase1' : 'ARDroneWars-Phase2';
 
   return (
     <div className="min-h-screen bg-[#0b0e12] text-[#e6ebf1] flex flex-col">
@@ -202,39 +257,70 @@ export default function App() {
 
         <button
           type="button"
-          onClick={handleDownloadZip}
+          onClick={() => handleDownloadZip(selectedPhase)}
           disabled={downloading}
           className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#1a1205] bg-[#e8a020] hover:bg-[#f0ad38] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Download className="h-3.5 w-3.5 shrink-0" />
-          <span>{downloading ? 'Preparing ZIP...' : 'Download Phase 2 ZIP'}</span>
+          <span>{downloading ? 'Preparing ZIP...' : `Download ${phaseLabel} ZIP`}</span>
         </button>
       </header>
 
-      {/* Honest Environment Notice Strip */}
+      {/* Phase Switcher & Environment Notice Strip */}
       <div className="px-6 py-4 border-b border-[#1d242e] bg-[#10151c]">
-        <div className="max-w-[1380px] mx-auto flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-baseline justify-between gap-4">
-            <h1 className="text-lg font-semibold tracking-tight text-[#f6ead2] text-balance">
-              Phase 2 Native Android Project (Drones, Sectors & Shooting)
-            </h1>
+        <div className="max-w-[1380px] mx-auto flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-4">
+              <h1 className="text-lg font-semibold tracking-tight text-[#f6ead2] text-balance">
+                {phaseLabel} Native Android Project
+                {selectedPhase === 'phase1'
+                  ? ' (Camera, Sensors & World-Locked Cube)'
+                  : ' (Drones, Sectors & Shooting)'}
+              </h1>
+              <div className="inline-flex items-center gap-1 p-1 bg-[#18202a] rounded-md border border-[#24303e]">
+                <button
+                  type="button"
+                  onClick={() => handlePhaseChange('phase1')}
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedPhase === 'phase1'
+                      ? 'bg-[#e8a020] text-[#1a1205]'
+                      : 'text-[#9aa6b5] hover:text-[#f3f6fa]'
+                  }`}
+                >
+                  Phase 1
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePhaseChange('phase2')}
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedPhase === 'phase2'
+                      ? 'bg-[#e8a020] text-[#1a1205]'
+                      : 'text-[#9aa6b5] hover:text-[#f3f6fa]'
+                  }`}
+                >
+                  Phase 2
+                </button>
+              </div>
+            </div>
+
             <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-[#8d99a8]">
-              <span>{KOTLIN_FILE_COUNT} Kotlin files</span>
+              <span>{kotlinCount} Kotlin files</span>
               <span aria-hidden="true">·</span>
-              <span>{PROJECT_FILES.length} total files</span>
+              <span>{files.length} total files</span>
               <span aria-hidden="true">·</span>
-              <span>{TOTAL_LINES} lines</span>
+              <span>{totalLines} lines</span>
               <span aria-hidden="true">·</span>
               <span>minSdk 24</span>
             </div>
           </div>
+
           <p className="text-sm text-[#9aa6b5] max-w-4xl leading-relaxed">
-            Built on Phase 1 with zero XML layouts, zero Java, and zero WebView/NDK. Because this
-            web workspace has no Android SDK, Gradle, or Kotlin compiler, download the ZIP and open
-            it in Android Studio to build and test Phase 2 on your phone.
+            Both Phase 1 and Phase 2 standalone Android Studio projects are ready (zero XML
+            layouts, zero Java, zero WebView/NDK, offline). Select a phase above and click Download
+            ZIP to build and test on your phone.
           </p>
           {downloadError && (
-            <p className="text-xs text-[#f87171] mt-1">Export failed: {downloadError}</p>
+            <p className="text-xs text-[#f87171]">Export failed: {downloadError}</p>
           )}
         </div>
       </div>
@@ -243,23 +329,22 @@ export default function App() {
       <main className="flex-1 flex flex-col min-h-0">
         {activeTab === 'files' && (
           <div className="flex-1 max-w-[1380px] w-full mx-auto flex flex-col lg:flex-row min-h-[calc(100vh-148px)]">
-            {/* File Explorer Sidebar */}
             <aside className="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-[#1d242e] py-4 px-3 overflow-y-auto">
               <div className="flex items-center gap-2 px-2 pb-3 text-xs font-medium text-[#8d99a8]">
                 <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                <span>ARDroneWars-Phase2/</span>
+                <span>{folderName}/</span>
               </div>
               <div className="space-y-5">
                 {FILE_GROUPS.map((group) => {
-                  const files = groupedFiles.get(group) ?? [];
-                  if (files.length === 0) return null;
+                  const groupList = groupedFiles.get(group) ?? [];
+                  if (groupList.length === 0) return null;
                   return (
                     <div key={group}>
                       <div className="px-2 pb-1.5 text-xs font-medium text-[#6f7c8c]">
                         {group}
                       </div>
                       <ul className="space-y-0.5">
-                        {files.map((file) => {
+                        {groupList.map((file) => {
                           const active = selectedFile?.path === file.path;
                           return (
                             <li key={file.path}>
@@ -287,7 +372,6 @@ export default function App() {
               </div>
             </aside>
 
-            {/* Code Inspector Pane */}
             <section className="flex-1 min-w-0 flex flex-col">
               {selectedFile && (
                 <>
@@ -349,20 +433,20 @@ export default function App() {
             <div className="flex items-baseline justify-between gap-4 pb-6 border-b border-[#1d242e]">
               <div>
                 <h2 className="text-xl font-semibold text-[#f3f6fa]">
-                  Phase 2 Phone Test Checklist
+                  {phaseLabel} Phone Test Checklist
                 </h2>
                 <p className="text-sm text-[#8d99a8] mt-1">
-                  Open the extracted ZIP in Android Studio, run on your phone, and verify these five
-                  behaviors before starting Phase 3.
+                  Open the extracted {folderName} ZIP in Android Studio and verify these five
+                  behaviors on your phone.
                 </p>
               </div>
               <span className="text-sm font-mono tabular-nums text-[#e8a020] shrink-0">
-                {completedChecks} / {PHASE_CHECKLIST.length}
+                {completedChecks} / {checklist.length}
               </span>
             </div>
 
             <div className="divide-y divide-[#1d242e]">
-              {PHASE_CHECKLIST.map((item) => {
+              {checklist.map((item) => {
                 const done = Boolean(checkedIds[item.id]);
                 return (
                   <button
@@ -396,9 +480,10 @@ export default function App() {
             </div>
 
             <div className="mt-8 pt-6 border-t border-[#1d242e] text-xs text-[#8d99a8] leading-relaxed">
-              Rotation-only tracking (<span className="font-mono">Sensor.TYPE_GAME_ROTATION_VECTOR</span>)
-              tracks phone rotation around your head and cannot handle walking or lateral translation.
-              ARCore 6-DOF world tracking is deferred until Phases 1–5 pass.
+              Rotation-only tracking (
+              <span className="font-mono">Sensor.TYPE_GAME_ROTATION_VECTOR</span>) tracks phone
+              rotation around your head and cannot handle walking or lateral translation. ARCore
+              6-DOF world tracking is deferred until Phases 1–5 pass.
             </div>
           </div>
         )}
@@ -407,24 +492,38 @@ export default function App() {
           <div className="max-w-3xl w-full mx-auto px-6 py-10">
             <h2 className="text-xl font-semibold text-[#f3f6fa] pb-2">Build Phases</h2>
             <p className="text-sm text-[#8d99a8] pb-6 border-b border-[#1d242e]">
-              Stopped at Phase 2 as requested. Report your phone test results before proceeding to Phase 3.
+              Download either Phase 1 or Phase 2 directly using the buttons below.
             </p>
 
             <div className="divide-y divide-[#1d242e]">
               {ROADMAP.map((row) => (
                 <div
                   key={row.phase}
-                  className="py-5 grid grid-cols-1 sm:grid-cols-[120px_1fr] gap-2 sm:gap-6 items-start"
+                  className="py-5 grid grid-cols-1 sm:grid-cols-[150px_1fr] gap-2 sm:gap-6 items-start"
                 >
                   <div>
                     <div className="text-sm font-semibold text-[#f3f6fa]">{row.phase}</div>
                     <div
                       className={`text-xs mt-0.5 ${
-                        row.phase === 'Phase 1' ? 'text-[#e8a020]' : 'text-[#7c8896]'
+                        row.phase === 'Phase 1' || row.phase === 'Phase 2'
+                          ? 'text-[#e8a020]'
+                          : 'text-[#7c8896]'
                       }`}
                     >
                       {row.status}
                     </div>
+                    {(row.phase === 'Phase 1' || row.phase === 'Phase 2') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDownloadZip(row.phase === 'Phase 1' ? 'phase1' : 'phase2')
+                        }
+                        className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#e8a020] hover:text-[#f0ad38] cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Download ZIP</span>
+                      </button>
+                    )}
                   </div>
                   <p className="text-sm text-[#9aa6b5] leading-relaxed">{row.scope}</p>
                 </div>

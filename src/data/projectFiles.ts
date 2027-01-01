@@ -1,5 +1,7 @@
 import JSZip from 'jszip';
 
+export type BuildPhase = 'phase1' | 'phase2';
+
 export interface ProjectFileEntry {
   path: string;
   fileName: string;
@@ -10,7 +12,13 @@ export interface ProjectFileEntry {
   byteSize: number;
 }
 
-const rawModules = import.meta.glob('/android/**/*', {
+const phase2Modules = import.meta.glob('/android/**/*', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+const phase1Overrides = import.meta.glob('/android-phase1/**/*', {
   query: '?raw',
   import: 'default',
   eager: true,
@@ -33,15 +41,26 @@ function detectLanguage(relPath: string): string {
   return 'Text';
 }
 
-const PREFERRED_ORDER = [
-  'README.md',
-  'app/src/main/java/com/ardronewars/MainActivity.kt',
+const PHASE1_EXCLUDED_PATHS = new Set([
   'app/src/main/java/com/ardronewars/game/DroneTypes.kt',
   'app/src/main/java/com/ardronewars/game/DroneSimulation.kt',
   'app/src/main/java/com/ardronewars/gl/DroneWorldRenderer.kt',
   'app/src/main/java/com/ardronewars/gl/MeshLibrary.kt',
   'app/src/main/java/com/ardronewars/gl/ParticleSystem.kt',
+  'app/src/main/java/com/ardronewars/ui/GameScreen.kt',
+]);
+
+const PREFERRED_ORDER = [
+  'README.md',
+  'app/src/main/java/com/ardronewars/MainActivity.kt',
+  'app/src/main/java/com/ardronewars/game/DroneTypes.kt',
+  'app/src/main/java/com/ardronewars/game/DroneSimulation.kt',
+  'app/src/main/java/com/ardronewars/gl/WorldCubeRenderer.kt',
+  'app/src/main/java/com/ardronewars/gl/DroneWorldRenderer.kt',
+  'app/src/main/java/com/ardronewars/gl/MeshLibrary.kt',
+  'app/src/main/java/com/ardronewars/gl/ParticleSystem.kt',
   'app/src/main/java/com/ardronewars/gl/GlOverlayView.kt',
+  'app/src/main/java/com/ardronewars/ui/PhaseOneScreen.kt',
   'app/src/main/java/com/ardronewars/ui/GameScreen.kt',
   'app/src/main/java/com/ardronewars/ui/Theme.kt',
   'app/src/main/java/com/ardronewars/sensor/OrientationTracker.kt',
@@ -57,46 +76,78 @@ const PREFERRED_ORDER = [
   'app/proguard-rules.pro',
 ];
 
-export const PROJECT_FILES: ProjectFileEntry[] = Object.entries(rawModules)
-  .map(([absPath, content]) => {
-    const relPath = absPath.replace(/^\/android\//, '');
-    const parts = relPath.split('/');
-    return {
-      path: relPath,
-      fileName: parts[parts.length - 1],
-      group: classifyGroup(relPath),
-      language: detectLanguage(relPath),
-      content,
-      lineCount: content.split('\n').length,
-      byteSize: encoder.encode(content).length,
-    };
-  })
-  .sort((a, b) => {
-    const ia = PREFERRED_ORDER.indexOf(a.path);
-    const ib = PREFERRED_ORDER.indexOf(b.path);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.path.localeCompare(b.path);
-  });
+function buildEntries(rawMap: Record<string, string>): ProjectFileEntry[] {
+  return Object.entries(rawMap)
+    .map(([relPath, content]) => {
+      const parts = relPath.split('/');
+      return {
+        path: relPath,
+        fileName: parts[parts.length - 1],
+        group: classifyGroup(relPath),
+        language: detectLanguage(relPath),
+        content,
+        lineCount: content.split('\n').length,
+        byteSize: encoder.encode(content).length,
+      };
+    })
+    .sort((a, b) => {
+      const ia = PREFERRED_ORDER.indexOf(a.path);
+      const ib = PREFERRED_ORDER.indexOf(b.path);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.path.localeCompare(b.path);
+    });
+}
 
-export const TOTAL_LINES = PROJECT_FILES.reduce((sum, f) => sum + f.lineCount, 0);
-export const KOTLIN_FILE_COUNT = PROJECT_FILES.filter((f) => f.group === 'Kotlin Source').length;
+function createPhase2Map(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [absPath, content] of Object.entries(phase2Modules)) {
+    out[absPath.replace(/^\/android\//, '')] = content;
+  }
+  return out;
+}
 
-export async function downloadPhaseZip(): Promise<void> {
+function createPhase1Map(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [absPath, content] of Object.entries(phase2Modules)) {
+    const rel = absPath.replace(/^\/android\//, '');
+    if (!PHASE1_EXCLUDED_PATHS.has(rel)) {
+      out[rel] = content;
+    }
+  }
+  for (const [absPath, content] of Object.entries(phase1Overrides)) {
+    const rel = absPath.replace(/^\/android-phase1\//, '');
+    out[rel] = content;
+  }
+  return out;
+}
+
+const PHASE_FILE_CACHE: Record<BuildPhase, ProjectFileEntry[]> = {
+  phase1: buildEntries(createPhase1Map()),
+  phase2: buildEntries(createPhase2Map()),
+};
+
+export function getPhaseFiles(phase: BuildPhase): ProjectFileEntry[] {
+  return PHASE_FILE_CACHE[phase];
+}
+
+export async function downloadPhaseZip(phase: BuildPhase): Promise<void> {
+  const folderName = phase === 'phase1' ? 'ARDroneWars-Phase1' : 'ARDroneWars-Phase2';
+  const files = getPhaseFiles(phase);
   const zip = new JSZip();
-  const root = zip.folder('ARDroneWars-Phase2');
+  const root = zip.folder(folderName);
   if (!root) {
     throw new Error('Failed to initialize ZIP archive.');
   }
-  for (const file of PROJECT_FILES) {
+  for (const file of files) {
     root.file(file.path, file.content);
   }
   const blob = await zip.generateAsync({ type: 'blob' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'ARDroneWars-Phase2.zip';
+  link.download = `${folderName}.zip`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
