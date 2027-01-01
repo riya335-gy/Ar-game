@@ -1,0 +1,52 @@
+﻿2027-01-01T14:26:35.5030302Z ##[group]Run set -euo pipefail
+2027-01-01T14:26:35.5030758Z [36;1mset -euo pipefail[0m
+2027-01-01T14:26:35.5031227Z [36;1mrelease_tag="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"[0m
+2027-01-01T14:26:35.5031794Z [36;1mrelease_title="Debug APK Build #${GITHUB_RUN_NUMBER}"[0m
+2027-01-01T14:26:35.5032201Z [36;1m[0m
+2027-01-01T14:26:35.5032511Z [36;1mif [[ "$RELEASE_OUTCOME" == "success" ]]; then[0m
+2027-01-01T14:26:35.5033298Z [36;1m  release_url="$(gh release view "$release_tag" --json url --jq '.url')"[0m
+2027-01-01T14:26:35.5033803Z [36;1m  echo "Release tag: $release_tag"[0m
+2027-01-01T14:26:35.5034192Z [36;1m  echo "Release title: $release_title"[0m
+2027-01-01T14:26:35.5034570Z [36;1m  echo "Release URL: $release_url"[0m
+2027-01-01T14:26:35.5034942Z [36;1m  echo "Release APK asset: $ASSET_NAME"[0m
+2027-01-01T14:26:35.5035307Z [36;1m  {[0m
+2027-01-01T14:26:35.5035633Z [36;1m    echo "### Debug APK Build & Release Succeeded"[0m
+2027-01-01T14:26:35.5036061Z [36;1m    echo "- **Release title**: ${release_title}"[0m
+2027-01-01T14:26:35.5036830Z [36;1m    echo "- **Release tag**: \`${release_tag}\`"[0m
+2027-01-01T14:26:35.5037237Z [36;1m    echo "- **Download page**: ${release_url}"[0m
+2027-01-01T14:26:35.5037798Z [36;1m    echo "- **APK asset**: \`${ASSET_NAME}\` (download directly from the release **Assets** section)"[0m
+2027-01-01T14:26:35.5038509Z [36;1m    echo "- **Backup artifact**: \`app-debug-apk\` is also available under GitHub Actions Artifacts."[0m
+2027-01-01T14:26:35.5039046Z [36;1m  } >> "$GITHUB_STEP_SUMMARY"[0m
+2027-01-01T14:26:35.5039436Z [36;1melif [[ "$UPLOAD_OUTCOME" == "success" ]]; then[0m
+2027-01-01T14:26:35.5040034Z [36;1m  echo "::warning::Debug APK build and artifact upload succeeded, but GitHub Release publishing failed."[0m
+2027-01-01T14:26:35.5040643Z [36;1m  echo "Backup artifact available: app-debug-apk"[0m
+2027-01-01T14:26:35.5041018Z [36;1m  {[0m
+2027-01-01T14:26:35.5041361Z [36;1m    echo "### Debug APK Built (Release Publishing Failed)"[0m
+2027-01-01T14:26:35.5041884Z [36;1m    echo "- **Warning**: GitHub Release publishing did not succeed."[0m
+2027-01-01T14:26:35.5042342Z [36;1m    echo "- **APK build**: Succeeded"[0m
+2027-01-01T14:26:35.5042945Z [36;1m    echo "- **Backup artifact**: Download \`app-debug-apk\` from the GitHub Actions Artifacts section for this run."[0m
+2027-01-01T14:26:35.5043547Z [36;1m  } >> "$GITHUB_STEP_SUMMARY"[0m
+2027-01-01T14:26:35.5043893Z [36;1melse[0m
+2027-01-01T14:26:35.5044390Z [36;1m  echo "::error::Debug APK build or artifact upload did not succeed; release publishing was skipped."[0m
+2027-01-01T14:26:35.5045284Z [36;1m  {[0m
+2027-01-01T14:26:35.5045862Z [36;1m    echo "### Debug APK Build Failed"[0m
+2027-01-01T14:26:35.5046935Z [36;1m    echo "- Check the build and verification steps above for details."[0m
+2027-01-01T14:26:35.5047819Z [36;1m  } >> "$GITHUB_STEP_SUMMARY"[0m
+2027-01-01T14:26:35.5048572Z [36;1mfi[0m
+2027-01-01T14:26:35.5099002Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2027-01-01T14:26:35.5099843Z env:
+2027-01-01T14:26:35.5100587Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-01T14:26:35.5101700Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-01T14:26:35.5102548Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2027-01-01T14:26:35.5102934Z   GRADLE_USER_HOME: /home/runner/.gradle
+2027-01-01T14:26:35.5103315Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2027-01-01T14:26:35.5103693Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2027-01-01T14:26:35.5104206Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2027-01-01T14:26:35.5104754Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2027-01-01T14:26:35.5105146Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2027-01-01T14:26:35.5108045Z   GH_TOKEN: ***
+2027-01-01T14:26:35.5108347Z   UPLOAD_OUTCOME: skipped
+2027-01-01T14:26:35.5108665Z   RELEASE_OUTCOME: skipped
+2027-01-01T14:26:35.5108966Z   ASSET_NAME: 
+2027-01-01T14:26:35.5109572Z ##[endgroup]
+2027-01-01T14:26:35.5191871Z ##[error]Debug APK build or artifact upload did not succeed; release publishing was skipped.

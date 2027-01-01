@@ -128,15 +128,27 @@ fun GameScreen(
                 haptics.shot()
             }
 
-            override fun onEmptyClick() = soundEngine.playEmptyClick()
+            override fun onEmptyClick() {
+                soundEngine.playEmptyClick()
+            }
             override fun onReloadStart() = soundEngine.playReloadSequence()
             override fun onScopeChanged(scoped: Boolean) = soundEngine.playScope(scoped)
-            override fun onHit() = soundEngine.playHit()
-            override fun onEnemyFire() = soundEngine.playDroneFire()
-            override fun onNearMiss() = soundEngine.playNearMiss()
-            override fun onExplosion() = soundEngine.playExplosion()
+            override fun onHit() {
+                soundEngine.playHit()
+            }
+            override fun onEnemyFire() {
+                soundEngine.playDroneFire()
+            }
+            override fun onNearMiss() {
+                soundEngine.playNearMiss()
+            }
+            override fun onExplosion() {
+                soundEngine.playExplosion()
+            }
             override fun onHurt() = haptics.hurt()
-            override fun onGameOver() = soundEngine.playGameOver()
+            override fun onGameOver() {
+                soundEngine.playGameOver()
+            }
             override fun onBossCharge(level: Float, pan: Float) = soundEngine.updateBossCharge(level, pan)
             override fun onSpatialBuzz(gainByKind: Map<DroneKind, Pair<Float, Float>>) {
                 soundEngine.updateSpatialBuzz(gainByKind)

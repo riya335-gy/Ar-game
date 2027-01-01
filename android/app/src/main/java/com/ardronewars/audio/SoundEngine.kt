@@ -72,7 +72,7 @@ class SoundEngine {
     private val buzzTracks = HashMap<DroneKind, AudioTrack>(4)
     private var lastChargeLeft = -1f
     private var lastChargeRight = -1f
-    private var lastChargeRate = -1f
+    private var lastChargeRate = -1
 
     init {
         synthExecutor.execute {
@@ -254,9 +254,13 @@ class SoundEngine {
         }
     }
 
-    fun playGunshot() = shotPool?.play(effectiveGain(0.95f))
+    fun playGunshot() {
+        shotPool?.play(effectiveGain(0.95f))
+    }
 
-    fun playEmptyClick() = emptyPool?.play(effectiveGain(0.65f))
+    fun playEmptyClick() {
+        emptyPool?.play(effectiveGain(0.65f))
+    }
 
     fun playReloadSequence() {
         if (!initialized || muted) return
@@ -274,15 +278,25 @@ class SoundEngine {
         else scopeOutPool?.play(effectiveGain(0.60f))
     }
 
-    fun playHit() = hitPool?.play(effectiveGain(0.68f))
+    fun playHit() {
+        hitPool?.play(effectiveGain(0.68f))
+    }
 
-    fun playDroneFire() = droneFirePool?.play(effectiveGain(0.50f))
+    fun playDroneFire() {
+        droneFirePool?.play(effectiveGain(0.50f))
+    }
 
-    fun playNearMiss() = nearMissPool?.play(effectiveGain(0.58f))
+    fun playNearMiss() {
+        nearMissPool?.play(effectiveGain(0.58f))
+    }
 
-    fun playExplosion() = boomPool?.play(effectiveGain(0.95f))
+    fun playExplosion() {
+        boomPool?.play(effectiveGain(0.95f))
+    }
 
-    fun playGameOver() = gameOverPool?.play(effectiveGain(0.85f))
+    fun playGameOver() {
+        gameOverPool?.play(effectiveGain(0.85f))
+    }
 
     /** Drives the escalating stereo energy-charge hum while a Boss charges its 3-6 s volley. */
     fun updateBossCharge(level: Float, pan: Float) {

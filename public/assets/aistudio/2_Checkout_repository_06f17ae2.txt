@@ -1,0 +1,73 @@
+﻿2027-01-01T14:25:44.6832974Z ##[group]Run actions/checkout@v4
+2027-01-01T14:25:44.6834442Z with:
+2027-01-01T14:25:44.6835371Z   repository: riya335-gy/Ar-game
+2027-01-01T14:25:44.6844469Z   token: ***
+2027-01-01T14:25:44.6845726Z   ssh-strict: true
+2027-01-01T14:25:44.6847251Z   ssh-user: git
+2027-01-01T14:25:44.6848602Z   persist-credentials: true
+2027-01-01T14:25:44.6849763Z   clean: true
+2027-01-01T14:25:44.6850712Z   sparse-checkout-cone-mode: true
+2027-01-01T14:25:44.6851838Z   fetch-depth: 1
+2027-01-01T14:25:44.6852774Z   fetch-tags: false
+2027-01-01T14:25:44.6853716Z   show-progress: true
+2027-01-01T14:25:44.6854787Z   lfs: false
+2027-01-01T14:25:44.6855663Z   submodules: false
+2027-01-01T14:25:44.6856842Z   set-safe-directory: true
+2027-01-01T14:25:44.6858159Z   allow-unsafe-pr-checkout: false
+2027-01-01T14:25:44.6860263Z ##[endgroup]
+2027-01-01T14:25:44.8192393Z Syncing repository: riya335-gy/Ar-game
+2027-01-01T14:25:44.8196557Z ##[group]Getting Git version info
+2027-01-01T14:25:44.8198840Z Working directory is '/home/runner/work/Ar-game/Ar-game'
+2027-01-01T14:25:44.8202268Z [command]/usr/bin/git version
+2027-01-01T14:25:44.8203925Z git version 2.56.1
+2027-01-01T14:25:44.8209412Z ##[endgroup]
+2027-01-01T14:25:44.8216130Z Temporarily overriding HOME='/home/runner/work/_temp/8bc2f187-0f8e-4a91-a935-031ae63a55f0' before making global git config changes
+2027-01-01T14:25:44.8221142Z Adding repository directory to the temporary git global config as a safe directory
+2027-01-01T14:25:44.8225042Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Ar-game/Ar-game
+2027-01-01T14:25:44.8292215Z Deleting the contents of '/home/runner/work/Ar-game/Ar-game'
+2027-01-01T14:25:44.8296111Z ##[group]Initializing the repository
+2027-01-01T14:25:44.8304219Z [command]/usr/bin/git init /home/runner/work/Ar-game/Ar-game
+2027-01-01T14:25:44.8392042Z hint: Using 'master' as the name for the initial branch. This default branch name
+2027-01-01T14:25:44.8396610Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2027-01-01T14:25:44.8400409Z hint: to use in all of your new repositories, which will suppress this warning,
+2027-01-01T14:25:44.8403249Z hint: call:
+2027-01-01T14:25:44.8405028Z hint:
+2027-01-01T14:25:44.8407313Z hint: 	git config --global init.defaultBranch <name>
+2027-01-01T14:25:44.8409756Z hint:
+2027-01-01T14:25:44.8413177Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2027-01-01T14:25:44.8416978Z hint: 'development'. The just-created branch can be renamed via this command:
+2027-01-01T14:25:44.8420232Z hint:
+2027-01-01T14:25:44.8422480Z hint: 	git branch -m <name>
+2027-01-01T14:25:44.8425013Z hint:
+2027-01-01T14:25:44.8428019Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2027-01-01T14:25:44.8432186Z Initialized empty Git repository in /home/runner/work/Ar-game/Ar-game/.git/
+2027-01-01T14:25:44.8438576Z [command]/usr/bin/git remote add origin https://github.com/riya335-gy/Ar-game
+2027-01-01T14:25:44.8481239Z ##[endgroup]
+2027-01-01T14:25:44.8484231Z ##[group]Disabling automatic garbage collection
+2027-01-01T14:25:44.8492645Z [command]/usr/bin/git config --local gc.auto 0
+2027-01-01T14:25:44.8558255Z ##[endgroup]
+2027-01-01T14:25:44.8561477Z ##[group]Setting up auth
+2027-01-01T14:25:44.8564828Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2027-01-01T14:25:44.8632108Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2027-01-01T14:25:44.9150063Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2027-01-01T14:25:44.9230671Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2027-01-01T14:25:44.9625008Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2027-01-01T14:25:44.9667759Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2027-01-01T14:25:44.9991472Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2027-01-01T14:25:45.0039361Z ##[endgroup]
+2027-01-01T14:25:45.0041072Z ##[group]Fetching the repository
+2027-01-01T14:25:45.0050009Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0b431b9e120f341c0b7ea2afbe865ff9706c68fb:refs/remotes/origin/main
+2027-01-01T14:25:45.3127331Z From https://github.com/riya335-gy/Ar-game
+2027-01-01T14:25:45.3130173Z  * [new ref]         0b431b9e120f341c0b7ea2afbe865ff9706c68fb -> origin/main
+2027-01-01T14:25:45.3135474Z ##[endgroup]
+2027-01-01T14:25:45.3137757Z ##[group]Determining the checkout info
+2027-01-01T14:25:45.3139963Z ##[endgroup]
+2027-01-01T14:25:45.3140984Z [command]/usr/bin/git sparse-checkout disable
+2027-01-01T14:25:45.3203721Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2027-01-01T14:25:45.3241761Z ##[group]Checking out the ref
+2027-01-01T14:25:45.3247247Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2027-01-01T14:25:45.3384209Z Switched to a new branch 'main'
+2027-01-01T14:25:45.3388194Z branch 'main' set up to track 'origin/main'.
+2027-01-01T14:25:45.3396922Z ##[endgroup]
+2027-01-01T14:25:45.3451012Z [command]/usr/bin/git log -1 --format=%H
+2027-01-01T14:25:45.3480440Z 0b431b9e120f341c0b7ea2afbe865ff9706c68fb

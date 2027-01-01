@@ -1,0 +1,39 @@
+﻿2027-01-01T14:25:45.6300246Z ##[group]Run set -euo pipefail
+2027-01-01T14:25:45.6301554Z [36;1mset -euo pipefail[0m
+2027-01-01T14:25:45.6302700Z [36;1mecho "JAVA_HOME=${JAVA_HOME:-<unset>}"[0m
+2027-01-01T14:25:45.6304078Z [36;1mjava_version_output="$(java -version 2>&1)"[0m
+2027-01-01T14:25:45.6305389Z [36;1mecho "$java_version_output"[0m
+2027-01-01T14:25:45.6306779Z [36;1m[0m
+2027-01-01T14:25:45.6308359Z [36;1mversion_token="$(echo "$java_version_output" | head -n 1 | sed -n 's/.*version "\([^"]*\)".*/\1/p')"[0m
+2027-01-01T14:25:45.6310245Z [36;1mif [[ -z "$version_token" ]]; then[0m
+2027-01-01T14:25:45.6311672Z [36;1m  echo "::error::Unable to detect the active Java version."[0m
+2027-01-01T14:25:45.6313095Z [36;1m  exit 1[0m
+2027-01-01T14:25:45.6313961Z [36;1mfi[0m
+2027-01-01T14:25:45.6314795Z [36;1m[0m
+2027-01-01T14:25:45.6315697Z [36;1mif [[ "$version_token" == 1.* ]]; then[0m
+2027-01-01T14:25:45.6317473Z [36;1m  major_version="$(echo "$version_token" | cut -d'.' -f2)"[0m
+2027-01-01T14:25:45.6318849Z [36;1melse[0m
+2027-01-01T14:25:45.6320024Z [36;1m  major_version="$(echo "$version_token" | cut -d'.' -f1)"[0m
+2027-01-01T14:25:45.6321371Z [36;1mfi[0m
+2027-01-01T14:25:45.6322188Z [36;1m[0m
+2027-01-01T14:25:45.6323140Z [36;1mif ! [[ "$major_version" =~ ^[0-9]+$ ]]; then[0m
+2027-01-01T14:25:45.6324734Z [36;1m  echo "::error::Parsed Java major version is invalid: $major_version"[0m
+2027-01-01T14:25:45.6326447Z [36;1m  exit 1[0m
+2027-01-01T14:25:45.6327337Z [36;1mfi[0m
+2027-01-01T14:25:45.6328160Z [36;1m[0m
+2027-01-01T14:25:45.6329038Z [36;1mif (( major_version < 17 )); then[0m
+2027-01-01T14:25:45.6330610Z [36;1m  echo "::error::Java 17 or newer is required, but detected Java $major_version."[0m
+2027-01-01T14:25:45.6332159Z [36;1m  exit 1[0m
+2027-01-01T14:25:45.6333015Z [36;1mfi[0m
+2027-01-01T14:25:45.6333829Z [36;1m[0m
+2027-01-01T14:25:45.6334872Z [36;1mecho "Verified Java major version: $major_version"[0m
+2027-01-01T14:25:45.6442896Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2027-01-01T14:25:45.6444730Z env:
+2027-01-01T14:25:45.6446691Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-01T14:25:45.6450243Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-01T14:25:45.6453080Z ##[endgroup]
+2027-01-01T14:25:45.6607658Z JAVA_HOME=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-01T14:25:47.3394378Z openjdk version "17.0.21.1" 2026-11-17
+2027-01-01T14:25:47.3395007Z OpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)
+2027-01-01T14:25:47.3395563Z OpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)
+2027-01-01T14:25:47.3485289Z Verified Java major version: 17

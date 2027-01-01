@@ -1,0 +1,8 @@
+2027-01-01T14:25:40.7210000Z Evaluating build-debug-apk.if
+2027-01-01T14:25:40.7210000Z Evaluating: success()
+2027-01-01T14:25:40.7210000Z Result: true
+2027-01-01T14:25:40.7230000Z Job is about to start running on the hosted runner: GitHub Actions 1000000392
+2027-01-01T14:25:40.7210000Z Requested labels: ubuntu-latest
+2027-01-01T14:25:40.7210000Z Job defined at: riya335-gy/Ar-game/.github/workflows/build-apk.yml@refs/heads/main
+2027-01-01T14:25:40.7210000Z Waiting for a runner to pick up this job...
+2027-01-01T14:25:40.7210000Z Job is waiting for a hosted runner to come online.
