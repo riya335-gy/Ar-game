@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>AR Drone Wars</title>
+<link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="home">
+<video id="cam" autoplay muted playsinline></video>
+<canvas id="gl"></canvas>
+<div id="flash"></div>
+<div id="lensfx"><i></i></div>
+<div id="nums"></div>
+
+<section id="menu">
+  <h1>AR DRONE WARS</h1>
+  <button id="play" class="big">PLAY</button>
+  <button id="xr" class="big" hidden>PLAY AR</button>
+  <button data-open="settings">Settings</button>
+  <button class="snd">Sound on</button>
+</section>
+
+<section id="hud" hidden>
+  <div id="info"></div>
+  <button id="pauseBtn">Pause</button>
+  <button id="center">Recenter</button>
+  <div id="lens" style="bottom:20px;left:50%;transform:translateX(-50%);white-space:nowrap"><button data-l="-2">Lens −</button> <button data-l="2">Lens +</button></div>
+  <div id="hp"><span></span><i><b></b></i></div>
+  <div id="ammo"><div id="rounds"></div><span></span></div>
+  <div id="cross"></div>
+  <div id="arrow"></div>
+  <div id="msg"></div>
+  <button id="scope">SCOPE</button>
+  <button id="reload">Reload</button>
+  <button id="fire">FIRE</button>
+</section>
+
+<section id="pause" class="panel" hidden>
+  <h2>Paused</h2>
+  <button id="resume" class="big">Resume</button>
+  <button class="restart">Restart</button>
+  <button class="tohome">Home</button>
+  <button data-open="settings">Settings</button>
+</section>
+<section id="over" class="panel" hidden>
+  <h2>Drone swarm won</h2>
+  <p id="final"></p>
+  <button class="big restart">Restart</button>
+  <button class="tohome">Home</button>
+</section>
+<section id="settings" class="panel" hidden>
+  <h2>Settings</h2>
+  <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+  <button class="snd">Sound on</button>
+  <label>Fire size <input class="size" data-v="fire" type="range" min="0.7" max="1.6" step="0.1" value="1"></label>
+  <label>Scope size <input class="size" data-v="scope" type="range" min="0.7" max="1.6" step="0.1" value="1"></label>
+  <label>Reload size <input class="size" data-v="reload" type="range" min="0.7" max="1.6" step="0.1" value="1"></label>
+  <button id="close">Done</button>
+</section>
+<section id="error" class="panel" hidden>
+  <h2>Camera not available</h2>
+  <p id="why"></p>
+  <p>Open the site over https. Tap the lock icon beside the address, allow Camera and Motion sensors, close other camera apps, then try again.</p>
+  <button id="retry" class="big">Try again</button>
+</section>
+<div id="rotate">Turn your phone sideways</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="script.js"></script>
+</body>
+</html>

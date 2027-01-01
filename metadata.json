@@ -1,0 +1,6 @@
+{
+  "name": "AR Drone Wars — Phase 1 (Android)",
+  "description": "Native Android Kotlin, Jetpack Compose, CameraX, OpenGL ES 3.0, and quaternion sensor tracking source package for Phase 1 of AR Drone Wars.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
